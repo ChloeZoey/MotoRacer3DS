@@ -84,6 +84,25 @@ void load_psp_env() {
 }
 #endif
 
+#ifdef __3DS__
+#include <3ds.h>
+#include <sys/stat.h>
+// No environment on the 3DS either: dev settings come from env.txt next to the game folder
+// (sdmc:/3ds/MotoRacer/env.txt), one KEY=VALUE per line.
+void load_3ds_env() {
+    if (FILE *f = fopen((plat::host().paths.data_dir() + "/env.txt").c_str(), "r")) {
+        char line[2048];
+        while (fgets(line, sizeof line, f)) {
+            std::string l = line;
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            size_t eq = l.find('=');
+            if (eq != std::string::npos && eq > 0 && l[0] != '#') setenv(l.substr(0, eq).c_str(), l.substr(eq + 1).c_str(), 1);
+        }
+        fclose(f);
+    }
+}
+#endif
+
 #ifdef RECOMP_MALLOC_TRACE
 namespace rt { void malloc_trace_log(); }
 using rt::malloc_trace_log;
@@ -94,6 +113,12 @@ int main(int argc, char **argv) {
     scePowerSetClockFrequency(333, 333, 166);   // homebrew starts at 222 MHz
     psp_fpu::quiet();
     load_psp_env();
+#endif
+#ifdef __3DS__
+    osSetSpeedupEnable(true);   // New 3DS: 804 MHz and the L2 cache
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(plat::host().paths.data_dir().c_str(), 0777);
+    load_3ds_env();
 #endif
     open_log_file();
     if (getenv("MOTORACER_TRACE")) trace_imports = true;   // = --trace (the PSP has no command line)

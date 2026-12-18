@@ -56,7 +56,11 @@ constexpr uint64_t GUEST_HI = VALLOC_LO + VALLOC_BACKED;
 #ifndef RECOMP_COMPACT_GUEST
 constexpr uint64_t HOST_STACK_BYTES = 512ull << 20;
 #else
+#ifdef __3DS__
+constexpr uint64_t HOST_STACK_BYTES = 256ull << 10;   // 3DS: plenty of memory; ARM frames are larger
+#else
 constexpr uint64_t HOST_STACK_BYTES = 40ull << 10;    // the recompiled code peaks around 17 KB
+#endif
 #endif
 constexpr uint32_t THUNK_LO = 0xFFC00000;     // fake code addresses that map to host functions
 constexpr uint32_t THUNK_HI = 0xFFF00000;

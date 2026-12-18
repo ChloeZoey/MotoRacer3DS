@@ -1,0 +1,6 @@
+# Build environment for the 3DS port: devkitARM (libctru, citro3d) plus the recompiler's tools.
+FROM docker.io/devkitpro/devkitarm:latest
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        innoextract python3-venv python3-pip ffmpeg ninja-build file && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/recomp-venv && /opt/recomp-venv/bin/pip install -q pefile==2024.8.26 capstone==5.0.9 pillow
+ENV RECOMP_PYTHON=/opt/recomp-venv/bin/python

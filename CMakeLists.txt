@@ -117,6 +117,17 @@ option(MOTORACER_FPU_FLOAT "Emulate the x87 FPU in single precision" OFF)
 # PSP (docs/notes/25-psp-port.md; configure with psp-cmake from pspdev): single-precision x87 (the
 # Allegrex FPU has no doubles), the compact guest address space (no virtual memory), small data
 # section off (-G0: the game has more globals than gp-relative addressing reaches).
+if(NINTENDO_3DS)
+  # Nintendo 3DS (docs/notes/30-3ds-port.md): single-precision x87 (the VFP11 runs floats ~2x faster than
+  # doubles, and the natives are verified in float), the compact guest address space (32-bit host: no 4 GB
+  # reservation). The game code is large: -O2, and long calls are not needed (one ELF, < 32 MB of text).
+  set(MOTORACER_FPU_FLOAT ON CACHE BOOL "" FORCE)
+  add_compile_definitions(RECOMP_COMPACT_GUEST)
+  add_compile_options(-fno-math-errno)
+  if(TARGET gamecode)
+    target_compile_options(gamecode PRIVATE -fno-math-errno)
+  endif()
+endif()
 if(PSP)
   set(MOTORACER_FPU_FLOAT ON CACHE BOOL "" FORCE)
   add_compile_definitions(RECOMP_COMPACT_GUEST)
@@ -161,6 +172,20 @@ if(MOTORACER_BUNDLED_SDL)
     URL_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
   FetchContent_MakeAvailable(SDL3)
   set(SDL3_TARGET SDL3::SDL3-static)
+elseif(NINTENDO_3DS)
+  # 3DS: SDL's headers only (for the types); runtime/src/n3ds/sdl_3ds.cpp implements the subset the runtime
+  # uses on libctru, as sdl_psp.cpp does on the PSP. The headers come from the pinned SDL release.
+  set(_sdl_dir "${CMAKE_BINARY_DIR}/sdl3-src")
+  if(NOT EXISTS "${_sdl_dir}/include/SDL3/SDL.h")
+    file(DOWNLOAD https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
+         "${CMAKE_BINARY_DIR}/SDL3-3.4.16.tar.gz"
+         EXPECTED_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
+    file(ARCHIVE_EXTRACT INPUT "${CMAKE_BINARY_DIR}/SDL3-3.4.16.tar.gz" DESTINATION "${CMAKE_BINARY_DIR}/sdl3-x")
+    file(RENAME "${CMAKE_BINARY_DIR}/sdl3-x/SDL3-3.4.16" "${_sdl_dir}")
+  endif()
+  add_library(sdl3_headers INTERFACE)
+  target_include_directories(sdl3_headers INTERFACE "${_sdl_dir}/include")
+  set(SDL3_TARGET sdl3_headers)
 elseif(PSP)
   # PSP: SDL's headers only; runtime/src/psp/sdl_psp.cpp implements the subset the runtime uses on
   # the PSP's own APIs (SDL3's static library brought ~2 MB of unused video / renderer code and data).
@@ -187,6 +212,13 @@ if(APPLE)
   list(APPEND RUNTIME_SOURCES ${PLAT}/posix.cpp ${PLAT}/paths_macos.cpp)
 elseif(WIN32)
   list(APPEND RUNTIME_SOURCES ${PLAT}/win32.cpp)
+elseif(NINTENDO_3DS)
+  # no SDL_GPU on the 3DS: the citro3d backend (runtime/src/n3ds) replaces the SDL_GPU presenter and the
+  # Direct3D backend
+  list(REMOVE_ITEM RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/src/host/host_gpu.cpp
+       ${CMAKE_SOURCE_DIR}/runtime/src/dx/d3d_gpu.cpp ${CMAKE_SOURCE_DIR}/runtime/src/gpu/shaders.cpp)
+  file(GLOB N3DS_SOURCES CONFIGURE_DEPENDS runtime/src/n3ds/*.cpp runtime/src/n3ds/*.c)
+  list(APPEND RUNTIME_SOURCES ${PLAT}/n3ds.cpp ${N3DS_SOURCES})
 elseif(PSP)
   # no SDL_GPU on the PSP: the GE backend (runtime/src/psp) replaces the SDL_GPU presenter and
   # Direct3D backend
@@ -200,8 +232,8 @@ elseif(UNIX)
 else()
   message(FATAL_ERROR "no platform adapters for ${CMAKE_SYSTEM_NAME} yet (see docs/notes/15-ports-plan.md)")
 endif()
-if(WIN32 OR PSP)
-  # Windows: the deep stack is a fiber (win32.cpp); PSP: stack_mips.S (above)
+if(WIN32 OR PSP OR NINTENDO_3DS)
+  # Windows: the deep stack is a fiber (win32.cpp); PSP: stack_mips.S (above); 3DS: a thread of its own
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
   list(APPEND RUNTIME_SOURCES ${PLAT}/stack_arm64.S)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
@@ -255,7 +287,7 @@ else()
 endif()
 target_include_directories(motoracer PRIVATE runtime/include runtime/src runtime/src/win32 runtime/src/dx "${GEN_DIR}")
 target_compile_options(motoracer PRIVATE
-  $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-parameter>)
+  $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-parameter $<$<BOOL:${NINTENDO_3DS}>:-Wno-format>>)
 # Native replacements of guest functions must round like the translated code (one rounding per x87
 # operation): no fused multiply-add contraction of their expressions.
 set(_natives runtime/src/game/natives)
@@ -264,6 +296,25 @@ set_source_files_properties(${_natives}/native_geom.cpp ${_natives}/native_rende
   ${_natives}/native_race_e.cpp
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(motoracer PRIVATE ${SDL3_TARGET})
+if(NINTENDO_3DS)
+  # PICA200 shaders (runtime/src/n3ds/*.v.pica), embedded in the program
+  file(GLOB N3DS_SHADERS CONFIGURE_DEPENDS runtime/src/n3ds/*.v.pica)
+  if(N3DS_SHADERS)
+    ctr_add_shader_library(n3ds_shaders ${N3DS_SHADERS})
+    dkp_add_embedded_binary_library(n3ds_shaders_bin n3ds_shaders)
+    target_link_libraries(motoracer PRIVATE n3ds_shaders_bin)
+  endif()
+  target_link_libraries(motoracer PRIVATE citro3d ctru m)
+  set(MOTORACER_3DS_ICON "${CMAKE_SOURCE_DIR}/packaging/3ds/icon.png" CACHE FILEPATH "48x48 home-menu icon")
+  if(EXISTS "${MOTORACER_3DS_ICON}")
+    ctr_generate_smdh(motoracer.smdh NAME "Moto Racer" DESCRIPTION "Recompiled for the Nintendo 3DS"
+                      AUTHOR "Moto Racer Recomp" ICON "${MOTORACER_3DS_ICON}")
+  else()
+    ctr_generate_smdh(motoracer.smdh NAME "Moto Racer" DESCRIPTION "Recompiled for the Nintendo 3DS"
+                      AUTHOR "Moto Racer Recomp")
+  endif()
+  ctr_create_3dsx(motoracer SMDH motoracer.smdh)
+endif()
 if(PSP)
   target_link_libraries(motoracer PRIVATE pspgu pspge pspdisplay psppower pspaudio pspctrl pspvfpu pspmp3 psputility)
   # dev: live host heap blocks by call site in the MOTORACER_MEM_STATS log (runtime/src/psp/malloc_trace.cpp)

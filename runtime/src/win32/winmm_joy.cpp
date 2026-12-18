@@ -45,7 +45,7 @@ void refresh_pads() {
     if (!init) {
         init = true;
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) log("gamepad: init failed: %s\n", SDL_GetError());
-#ifndef __PSP__
+#if !defined(__PSP__) && !defined(__3DS__)
         // MOTORACER_VIRTUAL_PAD=1 (dev, E2E tests of the controller handling): an idle virtual gamepad;
         // =<ms>: unplugged again that many ms after it was attached
         if (const char *e = getenv("MOTORACER_VIRTUAL_PAD"); e && *e && *e != '0') {
@@ -67,7 +67,7 @@ void refresh_pads() {
 #endif
     }
     std::erase_if(pads, [](Device &d) {
-#ifndef __PSP__
+#if !defined(__PSP__) && !defined(__3DS__)
         if (d.j) {
             // A device opened raw because SDL had no gamepad mapping for it yet, and has one now: reopened
             // as a gamepad below (GitHub issue #5, a PS4 pad on Linux that only worked when connected after
@@ -93,7 +93,7 @@ void refresh_pads() {
             auto at = std::find_if(pads.begin(), pads.end(), [](const Device &d) { return !d.g; });
             const size_t index = static_cast<size_t>(at - pads.begin());
             pads.insert(at, {p, nullptr, ids[i]});
-#ifndef __PSP__
+#if !defined(__PSP__) && !defined(__3DS__)
             log("gamepad %zu: %s (%04x:%04x)\n", index, SDL_GetGamepadName(p), SDL_GetGamepadVendor(p),
                 SDL_GetGamepadProduct(p));
 #else
@@ -102,7 +102,7 @@ void refresh_pads() {
         }
     }
     SDL_free(ids);
-#ifndef __PSP__   // the PSP's SDL subset has gamepads only (its own buttons)
+#if !defined(__PSP__) && !defined(__3DS__)   // the PSP's SDL subset has gamepads only (its own buttons)
     ids = SDL_GetJoysticks(&n);
     for (int i = 0; ids && i < n; i++) {
         if (have(ids[i]) || SDL_IsGamepad(ids[i])) continue;
@@ -171,7 +171,7 @@ bool wait_for_gamepad(uint32_t ms) {
         refresh_pads();
         if (!pads.empty()) return true;
         if (SDL_GetTicks() >= until) {
-#ifndef __PSP__
+#if !defined(__PSP__) && !defined(__3DS__)
             int n = 0;   // what SDL sees, for logs of a controller that is not found
             SDL_JoystickID *ids = SDL_GetJoysticks(&n);
             for (int i = 0; ids && i < n; i++)
@@ -193,7 +193,7 @@ bool wait_for_gamepad(uint32_t ms) {
 // by SDL's label for the pad), for the game's controller settings screen; nullptr: keep the game's
 // own text / arrow (steering, a raw joystick without a gamepad mapping, no controller, the PSP).
 const char *pad_input_label(int32_t input) {
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
     (void)input;
     return nullptr;
 #else
@@ -253,7 +253,7 @@ STDCALL(WINMM, joyGetDevCapsA, 3) {
     memset(M + p, 0, 404);
     WR16(p + 0, 0x045E);
     WR16(p + 2, 0x0001);
-#ifndef __PSP__
+#if !defined(__PSP__) && !defined(__3DS__)
     const char *name = d->g ? SDL_GetGamepadName(d->g) : SDL_GetJoystickName(d->j);
 #else
     const char *name = SDL_GetGamepadName(d->g);
@@ -300,7 +300,7 @@ STDCALL(WINMM, joyGetPosEx, 2) {
         if (!trig_axis && SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_PRESSED) { buttons |= 1u << 8; count++; }
         if (!trig_axis && SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_PRESSED) { buttons |= 1u << 9; count++; }
     }
-#ifndef __PSP__
+#if !defined(__PSP__) && !defined(__3DS__)
     else if (SDL_Joystick *j = d->j) {   // raw joystick: axes 0 / 1, the first buttons, hat 0
         if (SDL_GetNumJoystickAxes(j) > 0) x = dz(SDL_GetJoystickAxis(j, 0));
         if (SDL_GetNumJoystickAxes(j) > 1) y = dz(SDL_GetJoystickAxis(j, 1));

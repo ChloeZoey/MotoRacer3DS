@@ -83,8 +83,14 @@ const std::vector<Mode> kModes169Base = {{320, 240},  {512, 384},   {640, 480},
                                      wide_mode(3840, false)};
 // MOTORACER_PSP_PROFILE=1 (dev, docs/notes/21-psp-feasibility.md): a 480x360 entry whose 16:9 band is
 // 480x270, the PSP screen; selected with 16/9 MODE on and never saved to recomp_state.txt.
+// The 3DS build uses the same mechanism with its own mode (HANDHELD_MODE: the top screen's band).
+#ifdef __3DS__
+constexpr uint32_t HANDHELD_W = 400, HANDHELD_H = 300;   // 16:9 band 400x225 (docs/notes/30-3ds-port.md)
+#else
+constexpr uint32_t HANDHELD_W = 480, HANDHELD_H = 360;
+#endif
 bool psp_profile() {
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
     return true;   // the PSP build always renders in this mode (GE target 480x360, docs/25)
 #else
     static const bool on = getenv("MOTORACER_PSP_PROFILE") != nullptr;
@@ -94,7 +100,7 @@ bool psp_profile() {
 const std::vector<Mode> &modes169() {
     static const std::vector<Mode> list = [] {
         std::vector<Mode> l = kModes169Base;
-        if (psp_profile()) l.insert(l.begin() + 1, Mode{480, 360});   // ordered by area
+        if (psp_profile()) l.insert(l.begin() + 1, Mode{HANDHELD_W, HANDHELD_H});   // ordered by area
         return l;
     }();
     return list;
@@ -574,9 +580,9 @@ void frame_tick() {
     load_state();
     if (!defaults_applied && options_loaded) apply_first_run_defaults();
     if (options_loaded) apply_controller_preset();
-    if (options_loaded && psp_profile() && remembered[1].w != 480) {
+    if (options_loaded && psp_profile() && remembered[1].w != HANDHELD_W) {
         WR32(MODE_169, 1);
-        remembered[1] = {480, 360};
+        remembered[1] = {HANDHELD_W, HANDHELD_H};
         reselect = true;
         log("PSP profile: 16/9 MODE, 480x360 (480x270 band)\n");
     }

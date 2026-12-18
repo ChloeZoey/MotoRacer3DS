@@ -8,6 +8,7 @@
 // the line counted nothing). Each step moves the bike's points and turns its frames as the track turns,
 // onto the centre line. Only while riding: a fallen rider has points of its own, and a bike carried
 // without them fell from the sky for half a minute. Not during replays (they replay the carried race).
+#include <initializer_list>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -55,10 +56,10 @@ void carry(uint32_t b, uint32_t sectors, uint32_t count, uint32_t from, uint32_t
         wr3(a, {dest.x + r.x, dest.y + r.y, dest.z + r.z});
     };
     // position (+0x30, +0x3c), previous position, front / back points, ground points
-    for (uint32_t p : {0x30u, POSITION, 0x344u, 0x1b4u, 0x338u, 0x30b5u}) point(b + p);
+    for (uint32_t p : std::initializer_list<uint32_t>{0x30u, POSITION, 0x344u, 0x1b4u, 0x338u, 0x30b5u}) point(b + p);
     for (uint32_t i = 0; i < 6; i++) point(b + 0x2ea9 + i * 12);
     for (uint32_t i = 0; i < 4; i++) point(b + 0x30ed + i * 12);
-    for (uint32_t m : {MATRIX, LEAN_FRAME})
+    for (uint32_t m : std::initializer_list<uint32_t>{MATRIX, LEAN_FRAME})
         for (uint32_t r = 0; r < 3; r++) wr3(b + m + r * 12, rotate_y(rd3(b + m + r * 12), angle));
     wr3(b + HEADING, rotate_y(rd3(b + HEADING), angle));
     wr3(b + FORWARD, rotate_y(rd3(b + FORWARD), angle));

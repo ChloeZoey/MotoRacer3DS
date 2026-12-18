@@ -173,7 +173,7 @@ void submit(int w, int h) {
 }  // namespace
 
 void present_rgb16(const uint8_t *px, int w, int h, int pitch, bool rgb555) {
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
     gpu::present_rgb16(px, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(pitch), rgb555);
     frames++;
     game::frame_tick();

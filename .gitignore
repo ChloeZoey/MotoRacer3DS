@@ -16,3 +16,5 @@ __pycache__/
 .claude/
 .vscode/
 .idea/
+# 3DS port build outputs
+/build/

@@ -243,7 +243,7 @@ uint32_t guest_call_cdecl(uint32_t fn, std::initializer_list<uint32_t> args) {
 [[noreturn]] void exit_process(uint32_t code) {
     log("guest exited with code %u\n", code);
     fflush(nullptr);
-#if defined(__PSP__) || defined(RECOMP_PGO_GEN)
+#if defined(__PSP__) || defined(__3DS__) || defined(RECOMP_PGO_GEN)
     exit(static_cast<int>(code));
 #else
     _Exit(static_cast<int>(code));
