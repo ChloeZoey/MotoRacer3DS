@@ -45,6 +45,7 @@ struct TexData {
     C3D_Tex tex;
     float su = 1, sv = 1;        // surface size / texture size
     float nu = 0, nv = 0;        // 1/16 texel
+    uint32_t w = 0, h = 0;       // the surface's size (texels)
     bool alpha = false;          // Direct3D: the format has alpha (or a colour key)
     bool keyed = false;
     uint8_t filt = 0xFF;         // filter / wrap last set on tex (bit0 mag, bit1 min, bit2 clamp)
@@ -163,6 +164,8 @@ TexData *convert(Surface *s) {
     d->su = static_cast<float>(s->w) / tw;
     d->sv = static_cast<float>(s->h) / th;
     d->nu = 0.0625f / tw;
+    d->w = s->w;
+    d->h = s->h;
     d->nv = 0.0625f / th;
     d->keyed = keyed;
     d->alpha = s->bpp == 8 ? keyed : (is4444 || keyed || (is1555 && s->amask));
@@ -1005,6 +1008,61 @@ uint32_t add_vertices(const TLVertex *verts, uint32_t n) {
     return 0;
 }
 
+// Point-sampled screen sprites (HUD text, buttons) with one texel per pixel: their texture coordinates
+// are rewritten to exact texel edges, choosing the texels Direct3D picks at 1:1 (it samples at the
+// pixel centre, x integer). Many of the game's sprites use u = texel / (width - 1) (the REPLAY YES / NO
+// buttons: 5 pixels for 5 / 127 of a 128-texel atlas), so the sampled position drifts by 1/127 texel a
+// pixel and sits 0.88 texel into the first one: our 1/16-pixel shift (pixel centres, gfx3ds
+// set_screen_map) plus the 1/16-texel nudge then cross into the next texel on some sprites (the extra
+// column of the atlas neighbour at the buttons' right ends, and glyph columns shifted by one), and a 2x
+// or 1.5x scale samples further into the texel still. After the rewrite every screen pixel of a game
+// pixel samples well inside the same texel at any scale. Sprites that stretch or shrink their texture
+// are left alone. Each triangle of a quad spans the quad's whole extent, so both compute the same
+// coordinates for the vertices they share (and a second pass changes nothing).
+void snap_axis(TLVertex *const v[3], bool horizontal, uint32_t size) {
+    auto pos = [&](const TLVertex *p) { return horizontal ? p->sx : p->sy; };
+    auto tc = [&](TLVertex *p) -> float & { return horizontal ? p->tu : p->tv; };
+    float a = pos(v[0]), b = a;
+    for (int k = 1; k < 3; k++) { a = std::min(a, pos(v[k])); b = std::max(b, pos(v[k])); }
+    if (a != std::floor(a) || b != std::floor(b) || b - a < 1.f || b - a > 1024.f) return;
+    float ua = 0, ub = 0;
+    bool have_a = false, have_b = false;
+    for (int k = 0; k < 3; k++) {   // the coordinate must depend on this axis only
+        const float p = pos(v[k]), u = tc(v[k]);
+        if (p == a) { if (have_a && u != ua) return; ua = u; have_a = true; }
+        else if (p == b) { if (have_b && u != ub) return; ub = u; have_b = true; }
+        else return;
+    }
+    if (!have_a || !have_b) return;
+    const float W = static_cast<float>(size);
+    const int n = static_cast<int>(b - a);
+    const float slope = std::fabs(ub - ua) * W / static_cast<float>(n);   // texels per pixel
+    if (slope < 0.75f || slope > 1.34f) return;
+    // Direct3D's texels at the first and the last pixel (centres at a and b - 1)
+    const float e = 1.f / 512.f;
+    const int t0 = static_cast<int>(std::floor(ua * W + e));
+    const int tl = static_cast<int>(std::floor((ua + (ub - ua) * (n - 1) / n) * W + e));
+    float na, nb;
+    if (tl - t0 == n - 1 && ub > ua) {
+        na = static_cast<float>(t0) / W;
+        nb = static_cast<float>(t0 + n) / W;
+    } else if (t0 - tl == n - 1 && ub < ua) {   // mirrored: 7/8 into the first texel, the scales' sample points stay inside
+        na = (static_cast<float>(t0) + 0.875f) / W;
+        nb = (static_cast<float>(t0 - n) + 0.875f) / W;
+    } else {
+        return;
+    }
+    for (int k = 0; k < 3; k++) tc(v[k]) = pos(v[k]) == a ? na : nb;
+}
+
+void snap_sprite_texels(const Cmd &c) {
+    for (uint32_t t = 0; t + 2 < c.count; t += 3) {
+        TLVertex *const v[3] = {&c.verts[c.idx[t]], &c.verts[c.idx[t + 1]], &c.verts[c.idx[t + 2]]};
+        snap_axis(v, true, c.tex->w);
+        snap_axis(v, false, c.tex->h);
+    }
+}
+
 void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, const uint16_t *indices, uint32_t ntri) {
     if (!target || !ntri || !batch) return;
     prepare();
@@ -1059,6 +1117,7 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     c.hud = hud;
     c.screen = hud && screen;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
+    if (c.screen && c.tex && !s.mag) snap_sprite_texels(c);
     if (!hud && !cmds.empty()) {
         // the same state, texture and vertices right after the previous draw: one GPU draw (the game
         // issues many small ones; citro3d's per-draw cost is what limits the frame rate)
