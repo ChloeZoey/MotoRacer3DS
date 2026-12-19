@@ -1,0 +1,142 @@
+# makerom settings for the optional installable .cia (scripts/3ds/cia.sh, docs/guides/3ds-build.md).
+# Based on the common devkitPro homebrew template (hbmenu / FBI). Nothing of the game is in here: the
+# icon, banner and banner sound are made from the player's files when the .cia is built, and the game
+# itself still reads its files from sdmc:/3ds/MotoRacer/game.
+#
+# Title ID 000400000F7D4C00: unique ID 0xF7D4C (homebrew range 0xF0000-0xFFFFF, picked at random; not
+# Folio's 0xF7C3A).
+#
+# Memory: on a New 3DS / New 2DS XL the .cia asks for 124 MB (SystemModeExt 124MB; "178MB" is a
+# development mode that disables HOME Menu features), the 804 MHz clock and the L2 cache. On an Old
+# 3DS the mode is $(APP_SYSTEM_MODE) (cia.sh: 64MB by default, the retail size; N3DS_O3DS_MODE=80MB asks for
+# the development "80MB" layout, which leaves the HOME Menu less memory: some of its applets, e.g. the
+# browser or Miiverse, then cannot open over the game).
+
+BasicInfo:
+  Title                   : "MotoRacer"
+  ProductCode             : "CTR-H-MOTO"
+  Logo                    : Homebrew
+
+TitleInfo:
+  Category                : Application
+  UniqueId                : $(APP_UNIQUE_ID)
+
+Option:
+  UseOnSD                 : true
+  FreeProductCode         : true
+  MediaFootPadding        : false
+  EnableCrypt             : false
+  EnableCompress          : true
+
+AccessControlInfo:
+  CoreVersion                   : 2
+  DescVersion                   : 2
+  ReleaseKernelMajor            : "02"
+  ReleaseKernelMinor            : "33"
+  UseExtSaveData                : false
+  FileSystemAccess:
+   - DirectSdmc
+   - DirectSdmcWrite
+  MemoryType                    : Application
+  SystemMode                    : $(APP_SYSTEM_MODE)
+  IdealProcessor                : 0
+  AffinityMask                  : 1
+  Priority                      : 16
+  MaxCpu                        : 0x9E
+  HandleTableSize               : 0x200
+  DisableDebug                  : false
+  EnableForceDebug              : false
+  CanWriteSharedPage            : true
+  CanUsePrivilegedPriority      : false
+  CanUseNonAlphabetAndNumber    : true
+  PermitMainFunctionArgument    : true
+  CanShareDeviceMemory          : true
+  RunnableOnSleep               : false
+  SpecialMemoryArrange          : true
+  SystemModeExt                 : 124MB
+  CpuSpeed                      : 804MHz
+  EnableL2Cache                 : true
+  CanAccessCore2                : true
+
+  SystemCallAccess:
+    ControlMemory: 1
+    QueryMemory: 2
+    ExitProcess: 3
+    GetProcessIdealProcessor: 6
+    CreateThread: 8
+    ExitThread: 9
+    SleepThread: 10
+    GetThreadPriority: 11
+    SetThreadPriority: 12
+    GetThreadIdealProcessor: 15
+    GetCurrentProcessorNumber: 17
+    CreateMutex: 19
+    ReleaseMutex: 20
+    CreateSemaphore: 21
+    ReleaseSemaphore: 22
+    CreateEvent: 23
+    SignalEvent: 24
+    ClearEvent: 25
+    CreateTimer: 26
+    SetTimer: 27
+    CancelTimer: 28
+    ClearTimer: 29
+    CreateMemoryBlock: 30
+    MapMemoryBlock: 31
+    UnmapMemoryBlock: 32
+    CreateAddressArbiter: 33
+    ArbitrateAddress: 34
+    CloseHandle: 35
+    WaitSynchronization1: 36
+    WaitSynchronizationN: 37
+    DuplicateHandle: 39
+    GetSystemTick: 40
+    GetHandleInfo: 41
+    GetSystemInfo: 42
+    GetProcessInfo: 43
+    GetThreadInfo: 44
+    ConnectToPort: 45
+    SendSyncRequest1: 46
+    SendSyncRequest2: 47
+    SendSyncRequest3: 48
+    SendSyncRequest4: 49
+    SendSyncRequest: 50
+    GetProcessId: 53
+    GetProcessIdOfThread: 54
+    GetThreadId: 55
+    GetResourceLimit: 56
+    GetResourceLimitLimitValues: 57
+    GetResourceLimitCurrentValues: 58
+    GetThreadContext: 59
+    Break: 60
+    OutputDebugString: 61
+    ControlProcessMemory: 112
+
+
+  InterruptNumbers:
+
+  # Services libctru and the runtime may open (runtime/src/n3ds, platform/n3ds.cpp); generous on
+  # purpose, as the homebrew template: a missing one makes its xxxInit() fail on hardware only.
+  ServiceAccessControl:
+    - APT:U          # applet manager: HOME / sleep / power button
+    - ac:u           # network state (spare)
+    - cfg:u          # system language, region, model (New 3DS)
+    - csnd:SND       # spare sound path
+    - dsp::DSP       # ndsp: game sound and CD music
+    - fs:USER        # the SD card (game files, settings, log)
+    - gsp::Gpu       # citro3d
+    - gsp::Lcd       # backlight / screen control
+    - hid:USER       # buttons, circle pad, touch screen, 3D slider
+    - ir:rst         # New 3DS C-stick and ZL / ZR
+    - ir:u           # Circle Pad Pro on an Old 3DS
+    - mcu::HWC       # spare (battery / LED)
+    - ndm:u          # background network daemons off while playing
+    - ps:ps          # random numbers
+    - ptm:sysm       # osSetSpeedupEnable: New 3DS 804 MHz + L2 cache
+    - ptm:u          # battery level
+    - soc:U          # 3dslink log output (development)
+
+SystemControlInfo:
+  SaveDataSize: 0KB
+  RemasterVersion: 0
+  StackSize: 0x40000
