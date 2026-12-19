@@ -18,7 +18,7 @@
 #   OUT=<dir>          where the SD-card folder goes (default: build/3ds-sd)
 #   CONTAINER=podman|docker   the container engine (default: podman when installed)
 #   DEVKITPRO=<dir>    build with this devkitPro install instead of the container
-#   N3DS_MUSIC=wav|ogg|none   CD music on the SD card (default wav, 345 MB; scripts/3ds/package.sh)
+#   N3DS_MUSIC=ogg|wav|none   CD music on the SD card (default ogg, 31 MB; wav 345 MB; scripts/3ds/package.sh)
 #   N3DS_CIA=1         also an installable .cia (downloads makerom and bannertool, pinned and
 #                      checksum-verified, into build/cia-tools; Linux x86-64 only)
 set -euo pipefail

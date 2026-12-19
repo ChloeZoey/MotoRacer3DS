@@ -13,7 +13,8 @@
 //     ends the process;
 //   - audio: ndsp (DSP), one channel per bound stream, S16 or F32 mono / stereo at any rate in (the
 //     DSP resamples); one thread per stream pulls through the stream's get callback, on another CPU
-//     core than the game (New 3DS: core 2; old 3DS: the system core with a time limit);
+//     core than the game where possible (New 3DS: core 2; old 3DS: the system core, time-limited,
+//     for the game's sounds);
 //   - surfaces: SDL_CreateSurfaceFrom + SDL_SaveBMP for the dev snapshots.
 // MOTORACER_FAKE_HID (dev, E2E tests): a script of 3DS button presses replacing the real ones, see
 // fake_hid below.
@@ -38,7 +39,7 @@
 
 #include "runtime.h"
 
-namespace n3ds { void audio_report(); }
+namespace n3ds { void audio_report(); void log_memory(const char *when); }
 
 namespace {
 
@@ -250,11 +251,13 @@ void poll_pad() {
 }
 
 // ---------- audio ----------
-// Output blocks per stream: kBlockMs of audio each, kBlocks of them queued on the DSP (~140 ms in
-// all). The streams' threads refill a block as soon as the DSP is done with it, so a slow SD read
-// (the CD music) or a busy moment has the whole queue to recover.
+// Output blocks per stream, kBlockMs of audio each, queued on the DSP; each stream's thread refills a
+// block as soon as the DSP is done with it. The DirectSound mixer (22050 Hz) keeps 5 queued (100 ms:
+// the latency of the game's sounds); the CD music (44.1 kHz, SD reads and Ogg decoding, ~90 ms to
+// open a track) 12 (240 ms).
 constexpr int kBlockMs = 20;
-constexpr int kBlocks = 7;
+constexpr int kMaxBlocks = 12;
+int blocks_for(const SDL_AudioSpec &s) { return s.freq >= 44100 ? 12 : 5; }
 SDL_AudioSpec device_spec{SDL_AUDIO_S16LE, 2, 44100};
 float device_gain = 1.f;
 bool ndsp_ready = false, ndsp_tried = false;
@@ -270,9 +273,11 @@ struct SDL_AudioStream {
     size_t head = 0;
     int channel = -1;
     std::atomic<bool> running{false};   // bound: the audio thread serves it
-    int16_t *pcm = nullptr;      // kBlocks blocks in linear memory (the DSP reads them)
-    int block_frames = 0;
-    ndspWaveBuf wave[kBlocks]{};
+    int16_t *pcm = nullptr;      // nblocks blocks in linear memory (the DSP reads them)
+    int block_frames = 0, nblocks = 0;
+    ndspWaveBuf wave[kMaxBlocks]{};
+    Thread thread = nullptr;
+    int core = -2;
     // statistics (the stream's thread writes, the game thread reads)
     std::atomic<uint32_t> blocks{0}, dry{0}, worst_us{0};
 };
@@ -324,10 +329,10 @@ void produce(SDL_AudioStream *s, int16_t *out) {
 bool service(SDL_AudioStream *s) {
     const uint32_t budget_us = static_cast<uint32_t>(kBlockMs * 1000);
     int queued = 0;
-    for (ndspWaveBuf &w : s->wave)
-        if (w.status == NDSP_WBUF_QUEUED || w.status == NDSP_WBUF_PLAYING) queued++;
+    for (int i = 0; i < s->nblocks; i++)
+        if (s->wave[i].status == NDSP_WBUF_QUEUED || s->wave[i].status == NDSP_WBUF_PLAYING) queued++;
     bool any = false;
-    for (int i = 0; i < kBlocks; i++) {
+    for (int i = 0; i < s->nblocks && s->running; i++) {
         ndspWaveBuf &w = s->wave[i];
         if (w.status == NDSP_WBUF_QUEUED || w.status == NDSP_WBUF_PLAYING) continue;
         const uint64_t t = now_us();
@@ -349,47 +354,35 @@ bool service(SDL_AudioStream *s) {
     return any;
 }
 
-// One thread for all streams (the old 3DS's system core takes a single application thread). It never
-// writes the log file itself (an SD write would hold up the next block): see n3ds::audio_report.
+// One thread per stream, so that a CD track's SD reads and decoding never hold up the game's
+// sounds. Threads never write the log file themselves (an SD write would hold up the next block):
+// see n3ds::audio_report.
 std::vector<SDL_AudioStream *> bound;      // under streams_mu
-std::atomic<SDL_AudioStream *> serving{nullptr};
-std::atomic<bool> audio_running{false};
-Thread audio_thread_handle = nullptr;
+bool is_new3ds = false;
+bool syscore_ok = false;                   // old 3DS: one application thread allowed on core 1
 
-void audio_thread(void *) {
-    std::vector<SDL_AudioStream *> list;
-    while (audio_running) {
-        {
-            std::lock_guard<std::mutex> lock(streams_mu);
-            list = bound;
-        }
-        bool any = false;
-        for (SDL_AudioStream *s : list) {
-            serving = s;
-            if (s->running) any |= service(s);
-            serving = nullptr;
-        }
+void stream_thread(void *arg) {
+    auto *s = static_cast<SDL_AudioStream *>(arg);
+    while (s->running) {
+        const bool any = service(s);
         // a block lasts kBlockMs: look again within a quarter of it
         svcSleepThread(any ? 2000000ll : 5000000ll);
     }
 }
 
-void wait_not_serving(SDL_AudioStream *s) {
-    while (serving.load() == s) svcSleepThread(1000000);
+void stop_stream(SDL_AudioStream *s) {
+    if (!s->thread) return;
+    s->running = false;
+    threadJoin(s->thread, U64_MAX);
+    threadFree(s->thread);
+    s->thread = nullptr;
+    if (s->core == 1) syscore_ok = true;
+    ndspChnReset(s->channel);
 }
 
 void stop_all_streams() {
-    if (audio_thread_handle) {
-        audio_running = false;
-        threadJoin(audio_thread_handle, U64_MAX);
-        threadFree(audio_thread_handle);
-        audio_thread_handle = nullptr;
-    }
     std::lock_guard<std::mutex> lock(streams_mu);
-    for (SDL_AudioStream *s : bound) {
-        s->running = false;
-        ndspChnReset(s->channel);
-    }
+    for (SDL_AudioStream *s : bound) stop_stream(s);
     bound.clear();
 }
 
@@ -411,22 +404,11 @@ bool ndsp_init() {
         stop_all_streams();
         ndspExit();
     });
-    // the audio thread: on a core of its own when the system lets the application have one
-    bool n3ds = false;
-    APT_CheckNew3DS(&n3ds);
-    int core = -2;
-    if (n3ds) core = 2;                                             // New 3DS: the third core
-    else if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(30))) core = 1;     // old 3DS: the system core, 30% of it
-    audio_running = true;
-    // above the game thread (0x30 - 1); 32 KB of stack
-    audio_thread_handle = threadCreate(audio_thread, nullptr, 32 * 1024, 0x18, core, false);
-    if (!audio_thread_handle && core != -2) audio_thread_handle = threadCreate(audio_thread, nullptr, 32 * 1024, 0x18, core = -2, false);
-    if (!audio_thread_handle) {
-        audio_running = false;
-        rt::log("audio: cannot create the audio thread\n");
-        return false;
-    }
-    rt::log("audio: ndsp ready (%s 3DS, audio thread on core %d)\n", n3ds ? "New" : "old", core);
+    APT_CheckNew3DS(&is_new3ds);
+    // old 3DS: the system core for one thread (the game's sounds), up to 30% of its time
+    if (!is_new3ds) syscore_ok = R_SUCCEEDED(APT_SetAppCpuTimeLimit(30));
+    rt::log("audio: ndsp ready (%s 3DS%s)\n", is_new3ds ? "New" : "old",
+            is_new3ds ? "" : syscore_ok ? ", system core available" : ", no system core");
     return true;
 }
 
@@ -483,6 +465,7 @@ namespace n3ds {
 void audio_report() {
     static int calls = 0;
     const bool summary = calls++ % 6 == 0;   // every minute (every 10 s when a channel ran dry)
+    if (summary) log_memory("running");
     std::lock_guard<std::mutex> lock(streams_mu);
     for (SDL_AudioStream *s : bound) {
         const uint32_t blocks = s->blocks;
@@ -650,9 +633,11 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID, SDL_AudioStream *s) {
         if (next_channel >= 24) return SDL_SetError("no DSP channel left");
         s->channel = next_channel++;
         s->block_frames = (s->src.freq * kBlockMs / 1000 + 7) & ~7;
-        s->pcm = static_cast<int16_t *>(linearAlloc(static_cast<size_t>(kBlocks) * s->block_frames * 4));
+        s->nblocks = blocks_for(s->src);
+        const size_t bytes = static_cast<size_t>(s->nblocks) * s->block_frames * 4;
+        s->pcm = static_cast<int16_t *>(linearAlloc(bytes));
         if (!s->pcm) return SDL_SetError("audio: no linear memory for the wave buffers");
-        std::memset(s->pcm, 0, static_cast<size_t>(kBlocks) * s->block_frames * 4);
+        std::memset(s->pcm, 0, bytes);
     }
     ndspChnReset(s->channel);
     ndspChnSetInterp(s->channel, NDSP_INTERP_POLYPHASE);
@@ -660,30 +645,38 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID, SDL_AudioStream *s) {
     ndspChnSetFormat(s->channel, NDSP_FORMAT_STEREO_PCM16);
     float mix[12] = {1.f, 1.f};   // front left / right at full volume
     ndspChnSetMix(s->channel, mix);
-    for (int i = 0; i < kBlocks; i++) {
+    for (int i = 0; i < s->nblocks; i++) {
         s->wave[i] = ndspWaveBuf{};
         s->wave[i].data_vaddr = s->pcm + static_cast<size_t>(i) * s->block_frames * 2;
         s->wave[i].nsamples = static_cast<u32>(s->block_frames);
         s->wave[i].status = NDSP_WBUF_DONE;
     }
+    // Core: New 3DS, the third core (all streams); old 3DS, the system core for the first stream (the
+    // game's sounds, which open first) and the application core for the rest (the CD music: it
+    // mostly waits for the SD card). Priority above the game thread (0x2f); 32 KB of stack.
+    s->core = is_new3ds ? 2 : syscore_ok ? 1 : -2;
     s->running = true;
+    s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x18, s->core, false);
+    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x18, s->core = -2, false);
+    if (!s->thread) {
+        s->running = false;
+        return SDL_SetError("audio: cannot create the stream's thread");
+    }
+    if (s->core == 1) syscore_ok = false;
     {
         std::lock_guard<std::mutex> lock(streams_mu);
         bound.push_back(s);
     }
-    rt::log("audio: stream on DSP channel %d (%s %d ch %d Hz, %d x %d frames)\n", s->channel,
-            s->src.format == SDL_AUDIO_F32 ? "f32" : "s16", s->src.channels, s->src.freq, kBlocks, s->block_frames);
+    rt::log("audio: stream on DSP channel %d (%s %d ch %d Hz, %d x %d frames, thread on core %d)\n", s->channel,
+            s->src.format == SDL_AUDIO_F32 ? "f32" : "s16", s->src.channels, s->src.freq, s->nblocks, s->block_frames,
+            s->core);
     return true;
 }
 void SDL_UnbindAudioStream(SDL_AudioStream *s) {
-    if (!s || !s->running) return;
-    {
-        std::lock_guard<std::mutex> lock(streams_mu);
-        bound.erase(std::remove(bound.begin(), bound.end(), s), bound.end());
-    }
-    s->running = false;
-    wait_not_serving(s);
-    ndspChnReset(s->channel);
+    if (!s) return;
+    std::lock_guard<std::mutex> lock(streams_mu);
+    stop_stream(s);
+    bound.erase(std::remove(bound.begin(), bound.end(), s), bound.end());
 }
 void SDL_DestroyAudioStream(SDL_AudioStream *s) {
     if (!s) return;

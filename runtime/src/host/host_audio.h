@@ -37,5 +37,10 @@ public:
 // NN.mp3 (scripts/psp/cd_mp3.sh): the PSP decodes it on the Media Engine (runtime/src/psp/mp3_psp.cpp);
 // nullptr on other hosts (they play the WAVs) or when the decoder is unavailable.
 std::unique_ptr<TrackDecoder> open_mp3_track(const std::string &path);
+// NN.ogg (scripts/3ds/package.sh): Ogg Vorbis, decoded with Tremor on the 3DS (n3ds/ogg_3ds.cpp);
+// nullptr elsewhere.
+std::unique_ptr<TrackDecoder> open_ogg_track(const std::string &path);
+// A compressed track named in cdaudio.txt, by its extension (.ogg, else MP3).
+std::unique_ptr<TrackDecoder> open_compressed_track(const std::string &path);
 
 }  // namespace host

@@ -304,7 +304,10 @@ if(NINTENDO_3DS)
     dkp_add_embedded_binary_library(n3ds_shaders_bin n3ds_shaders)
     target_link_libraries(motoracer PRIVATE n3ds_shaders_bin)
   endif()
-  target_link_libraries(motoracer PRIVATE citro3d ctru m)
+  # Tremor (devkitPro portlibs: 3ds-libvorbisidec): the CD tracks as Ogg (ogg_3ds.cpp)
+  target_include_directories(motoracer PRIVATE "$ENV{DEVKITPRO}/portlibs/3ds/include")
+  target_link_directories(motoracer PRIVATE "$ENV{DEVKITPRO}/portlibs/3ds/lib")
+  target_link_libraries(motoracer PRIVATE citro3d vorbisidec ogg ctru m)
   # HOME Menu icon (48x48): made at build time from the player's own game icon (scripts/3ds/home_assets.py,
   # needs Pillow in RECOMP_PYTHON), never committed. MOTORACER_3DS_ICON=<png> uses a given picture instead.
   # Without either, devkitPro's default icon.

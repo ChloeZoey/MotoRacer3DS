@@ -11,9 +11,9 @@
 # Runs in the devkitARM container (scripts/3ds/setup.sh) or on a system with the same tools (tar,
 # awk; ffmpeg for N3DS_MUSIC=ogg and the .cia's banner sound; Python with Pillow for the .cia).
 # Options (environment):
-#   N3DS_MUSIC=wav    the CD tracks as the WAVs (default; 345 MB)
-#   N3DS_MUSIC=ogg    the CD tracks as Ogg Vorbis (NN.ogg + cdaudio.txt, ~35 MB): only once the runtime
-#                     plays them (docs/notes/30-3ds-port.md, "CD music")
+#   N3DS_MUSIC=ogg    the CD tracks as Ogg Vorbis (default; NN.ogg + cdaudio.txt, ~31 MB, decoded with
+#                     Tremor; docs/notes/30-3ds-port.md, "CD music")
+#   N3DS_MUSIC=wav    the CD tracks as the WAVs (345 MB; no decoding: the lighter choice for an old 3DS)
 #   N3DS_MUSIC=none   no CD music (the game runs without it)
 #   N3DS_CIA=1        also the installable .cia (needs makerom and bannertool on the PATH)
 #   N3DS_SETTINGS=<file>  Key=value lines for motoracer.ini's [Recomp] (default scripts/3ds/settings.ini)
@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "$0")/../.." && pwd)
 build=$1 game=$2 out=$3
 [ -f "$build/motoracer.3dsx" ] || { echo "error: no motoracer.3dsx in $build" >&2; exit 1; }
 [ -f "$game/game.EXE" ] || { echo "error: no game.EXE in $game" >&2; exit 1; }
-music=${N3DS_MUSIC:-wav}
+music=${N3DS_MUSIC:-ogg}
 case $music in wav|ogg|none) ;; *) echo "error: N3DS_MUSIC=$music (wav, ogg or none)" >&2; exit 2 ;; esac
 
 app=$out/3ds/MotoRacer

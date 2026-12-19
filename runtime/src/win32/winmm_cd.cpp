@@ -49,7 +49,7 @@ struct Track {
     bool audio = false;
     std::string path;
     uint32_t data_offset = 44;        // byte offset of PCM data in the WAV
-    bool mp3 = false;                 // path is NN.mp3 (decoded by host::open_mp3_track)
+    bool mp3 = false;                 // path is NN.mp3 / NN.ogg (host::open_compressed_track)
 };
 
 std::vector<Track> tracks;            // index 0 = track 1
@@ -89,14 +89,14 @@ private:
 };
 
 std::unique_ptr<host::TrackDecoder> open_track(const Track &t) {
-    if (t.mp3) return host::open_mp3_track(t.path);
+    if (t.mp3) return host::open_compressed_track(t.path);
     FILE *f = fopen(t.path.c_str(), "rb");
     return f ? std::make_unique<WavTrack>(f, t.data_offset) : nullptr;
 }
 
 uint32_t disc_end() { return tracks.empty() ? 0 : tracks.back().start + tracks.back().length; }
 
-// cdaudio.txt: "NN.mp3 <CD frames>" per track, in order (written with the MP3s)
+// cdaudio.txt: "NN.mp3 <CD frames>" (PSP) or "NN.ogg <CD frames>" (3DS) per track, in order
 void load_mp3_tracks(uint32_t next) {
     std::vector<std::string> lines;
     if (!read_lines(host_path("cdaudio.txt"), lines)) return;

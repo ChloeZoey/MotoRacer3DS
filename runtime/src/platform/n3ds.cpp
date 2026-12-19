@@ -77,10 +77,9 @@ void log_memory(const char *when) {
     struct mallinfo mi = mallinfo();
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
-    rt::log("memory (%s): %s 3DS, application region %.1f MB (free %.2f MB), left at start %.1f MB -> app heap %.1f MB "
+    rt::log("memory (%s): %s 3DS, application region %.1f MB, left at start %.1f MB -> app heap %.1f MB "
             "(malloc in use %.2f MB, arena %.2f MB), linear heap %.1f MB (free %.2f MB)\n",
-            when, n3ds ? "New" : "old", osGetMemRegionSize(MEMREGION_APPLICATION) / 1048576.0,
-            osGetMemRegionFree(MEMREGION_APPLICATION) / 1048576.0, n3ds_mem_remaining / 1048576.0,
+            when, n3ds ? "New" : "old", osGetMemRegionSize(MEMREGION_APPLICATION) / 1048576.0, n3ds_mem_remaining / 1048576.0,
             __ctru_heap_size / 1048576.0, mi.uordblks / 1048576.0, mi.arena / 1048576.0,
             __ctru_linear_heap_size / 1048576.0, linearSpaceFree() / 1048576.0);
 }

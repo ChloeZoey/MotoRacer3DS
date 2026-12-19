@@ -16,8 +16,8 @@ One script turns the GOG installer into a folder for the 3DS's SD card. It runs 
   container, so nothing else needs to be installed. Fedora: `sudo dnf install podman`; Debian / Ubuntu:
   `sudo apt install podman`; macOS: `brew install podman && podman machine init && podman machine start`.
   (Developers with devkitPro installed can set `DEVKITPRO` instead, see below.)
-- About 4 GB free on the computer while building (the toolchain container is ~2 GB), 450 MB on the SD
-  card (130 MB with `N3DS_MUSIC=ogg` once the game plays it, see the options).
+- About 4 GB free on the computer while building (the toolchain container is ~2 GB), 130 MB on the SD
+  card (450 MB with `N3DS_MUSIC=wav`, see the options).
 
 ## Build
 Get the source (`git clone https://github.com/segovia-no/MotoRacerRecomp.git`, or Code › Download ZIP).
@@ -54,12 +54,21 @@ clock by itself. Its title ID is `000400000F7D4C00`; uninstall it in System Sett
 versions, checksum-verified — into `build/cia-tools`.)
 
 ## Controls
-> **TODO (port in development):** the 3DS button layout is being decided. It will be listed here; until
-> then see [30-3ds-port.md](../notes/30-3ds-port.md).
-
 | 3DS | Race | Menus |
 |---|---|---|
-| ... | ... | ... |
+| A | accelerate | confirm |
+| B | brake | back |
+| ZR / ZL (New 3DS) | accelerate / brake (same as A / B) | — |
+| Circle Pad / D-pad | steer | move |
+| R / L | gear up / down (manual gears) | — |
+| X | stunts / turbo | — |
+| Start | pause | back |
+| Select | speedometer on / off | — |
+| HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |
+
+The race buttons can be changed in the game's own Options › Controls (the 3DS layout is only set over
+the game's factory bindings). Initials on the record page: D-pad up / down picks a letter, right or A
+keeps it, left or B deletes, Start confirms.
 
 ## What the script does
 1. Checks for podman or docker (or the devkitPro in `DEVKITPRO`) and builds the toolchain image from
@@ -83,8 +92,8 @@ Options (environment variables before `./setup.sh --3ds`):
 | `GAME_DIR=<dir>` | the unpacked game |
 | `CONTAINER=docker` | use Docker when both podman and Docker are installed |
 | `DEVKITPRO=/opt/devkitpro` | build with an installed devkitPro (`3ds-dev`) instead of the container; then cmake, ninja (or make), innoextract and Python 3 are needed |
-| `N3DS_MUSIC=wav` | the CD music as the original WAVs (default, 345 MB) |
-| `N3DS_MUSIC=ogg` | the CD music as Ogg Vorbis (31 MB) — only once the 3DS build plays it (see the notes) |
+| `N3DS_MUSIC=ogg` | the CD music as Ogg Vorbis (default, 31 MB) |
+| `N3DS_MUSIC=wav` | the CD music as the original WAVs (345 MB; no decoding, lighter on an old 3DS) |
 | `N3DS_MUSIC=none` | no CD music |
 | `N3DS_CIA=1` | also the installable `.cia` |
 | `N3DS_O3DS_MODE=80MB` | `.cia` on an Old 3DS: the larger memory mode (default 64MB; 80MB leaves the HOME Menu less memory, so some applets do not open over the game) |
