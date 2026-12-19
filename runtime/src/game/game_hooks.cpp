@@ -561,6 +561,7 @@ void frame_tick() {
         static int page = -2;
         if (log_input && menu_page() != page) page = menu_page(), log("menu: page %d\n", page);
     }
+    menu_tick();
     // The transformed-vertex pool has no limit check in the game (RECOMP_VERTEX_POOL, GitHub issue #14):
     // say so once if a frame comes near the end of the recomp's larger pool.
     {

@@ -297,6 +297,7 @@ void game_hook_button_unpacked(void);
 void game_hook_options_button_nav(void);
 void game_hook_main_menu_init(void);
 void game_hook_main_menu_button_nav(void);
+void game_hook_link_menu_nav(void);
 void game_hook_ai_speed(void);
 void game_hook_wall_hit(void);
 void game_hook_player_wall(void);

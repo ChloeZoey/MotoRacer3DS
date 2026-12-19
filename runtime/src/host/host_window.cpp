@@ -372,7 +372,7 @@ void send_queued_chars() {
 // Backspaces, the characters, then Enter (initials as WM_CHAR, the name screen as WM_KEYDOWN / UP),
 // paced like the gamepad picker's characters. Elsewhere this does nothing.
 #ifdef __3DS__
-enum class KbdFor { None, Name, Initials };
+enum class KbdFor { None, Name, Initials, Chat };
 KbdFor kbd_request = KbdFor::None;
 bool initials_were_active = false;
 uint64_t initials_since = 0;
@@ -394,6 +394,12 @@ void system_keyboard_request(bool initials) {
     kbd_request = initials ? KbdFor::Initials : KbdFor::Name;
     if (initials) initials_since = 0;   // Y opens it at once; no automatic opening after that
 }
+
+// Play Link lobby (page 8): Y types a chat line (game::lobby_chat_send feeds it to the game).
+void chat_keyboard_request() {
+    if (game::lobby_chat_available()) kbd_request = KbdFor::Chat;
+}
+constexpr int kChatMax = 48;
 
 std::string keep_chars(const std::string &in, bool digits, size_t max) {
     std::string out;
@@ -429,6 +435,15 @@ void system_keyboard_tick() {
         if (game::initials_count() == 0 && char_queue.empty()) kbd_request = KbdFor::Initials;
     }
     if (kbd_request == KbdFor::None || !char_queue.empty() || !key_steps.empty()) return;
+    if (kbd_request == KbdFor::Chat) {
+        if (!game::lobby_chat_available()) { kbd_request = KbdFor::None; return; }
+        std::string line;
+        const auto r = n3ds::text_input("Message to the other riders", "", kChatMax, line);
+        if (r == n3ds::TextInput::Busy) return;
+        kbd_request = KbdFor::None;
+        if (r == n3ds::TextInput::Ok) game::lobby_chat_send(line);
+        return;
+    }
     const bool for_initials = kbd_request == KbdFor::Initials;
     if (for_initials ? !initials : !game::name_entry_active()) { kbd_request = KbdFor::None; return; }
     const int max = for_initials ? game::kInitialsMax : game::kNameMax;
@@ -457,6 +472,11 @@ void system_keyboard_tick() {
 #else
 void system_keyboard_request(bool) {}
 void system_keyboard_tick() {}
+// No system keyboard: the keyboard types into the chat itself (pointer over the Messages panel).
+// MOTORACER_SWKBD_TEXT (dev) stands in for the 3DS keyboard's text here too, to test the chat feed.
+void chat_keyboard_request() {
+    if (const char *t = getenv("MOTORACER_SWKBD_TEXT"); t && game::lobby_chat_available()) game::lobby_chat_send(t);
+}
 #endif
 
 // B / Start send Escape, but Escape on the main menu (page 3) quits the game at once, without asking:
@@ -485,6 +505,7 @@ void controller_event(const SDL_Event &e) {
         e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) {
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         if (down && game::name_entry_active()) { system_keyboard_request(false); return; }
+        if (down && game::lobby_chat_available()) { chat_keyboard_request(); return; }
         if (!down || game::rear_view_button()) {
             static const bool log_input = getenv("MOTORACER_INPUT_LOG") != nullptr;
             if (log_input && down != nav_down[VK_TAB_]) log("controller: rear view %s (Y -> Tab)\n", down ? "on" : "off");

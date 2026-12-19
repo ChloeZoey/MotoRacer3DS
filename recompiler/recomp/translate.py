@@ -133,6 +133,11 @@ GAME_HOOKS = {
     0x44259D: "game_hook_main_menu_button_nav",
     0x4425F4: "game_hook_main_menu_button_nav",
     0x442640: "game_hook_main_menu_button_nav",
+    # Play Link session page (7, per frame 0x449680) and lobby (8): every item is registered, just
+    # before the hover hit test 0x40c0c0; the runtime gives them D-pad / arrow links laid out as on
+    # screen (menu_nav.cpp, docs/notes/31-link-multiplayer.md).
+    0x449BBA: "game_hook_link_menu_nav",
+    0x44B796: "game_hook_link_menu_nav",
     # AI bike speed integration (0x467930, bikes with +8 = 0): eax = old speed + trunc(accel * dt *
     # 0.01) about to be stored; the runtime carries the fraction so it works above ~40 fps.
     0x467A37: "game_hook_ai_speed",
