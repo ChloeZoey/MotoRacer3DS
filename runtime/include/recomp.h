@@ -439,6 +439,8 @@ int game_hook_options_rows(void);     /* jump hooks: nonzero = take the jump */
 int game_hook_options_action(void);
 int game_hook_options_info(void);
 int game_hook_joy_label(void);
+int game_hook_controls_capture(void);
+void game_hook_controls_rows_done(void);
 void game_hook_tracks_loaded(void);
 void game_hook_tracks_save_begin(void);
 void game_hook_tracks_save_end(void);

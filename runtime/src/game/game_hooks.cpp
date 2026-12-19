@@ -242,6 +242,47 @@ extern "C" int game_hook_joy_label(void) {
     return 1;
 }
 
+// Controller settings page (12, Options > config) on the 3DS: read-only. The game binds whatever is
+// pressed while the page is open (keyboard mode: the key pressed; joypad / joystick modes: any joystick
+// input, polled every frame) to the highlighted row (Accelerate when the page opens; the rows have no
+// D-pad links, the original picks one with the mouse), removing it from the row that had it. With a pad
+// that is every press: A, B, X, the D-pad (the joystick's Y axis); the game's polling there also stops
+// the runtime's menu keys (host_window.cpp, game_reads_pad), so B did not even leave, only Start
+// (always Escape) did — after binding Start. The owner's bindings got mixed up this way. On the 3DS the
+// capture is skipped (jump hooks 0x44500d / 0x4450b6 / 0x445100 -> 0x445258): the page shows the 3DS
+// layout (pad_input_label), B / Start leave, and the layout is put back at every start anyway
+// (apply_controller_preset).
+extern "C" int game_hook_controls_capture(void) {
+#ifdef __3DS__
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+// 0x4456a9: the page's seven rows are drawn (from y 156, 37 apart, x 251..602; the rider picture on the
+// left down to ~405; Back is the sprite at 260..380, 420..460). The 3DS lists the runtime's own race
+// buttons (host_window.cpp: Start = Escape, Select = F7, Y held = Tab), which the game's bindings do not
+// include, in three lines under the picture, left of Back, and no row is highlighted (0x53f790, the row
+// a press would bind to: compared with each row's number only; the page's start and a click set it again).
+extern "C" void game_hook_controls_rows_done(void) {
+#ifdef __3DS__
+    static uint32_t text = 0;
+    static const char lines[3][24] = {"START Pause", "SELECT Speedometer", "Y (hold) Rear view"};
+    if (!text) {
+        text = heap_alloc(sizeof lines, true);
+        for (uint32_t i = 0; i < sizeof lines; i++) WR8(text + i, static_cast<uint8_t>(lines[0][i]));
+    }
+    uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
+    const uint32_t font = guest_call_stdcall(0x4903d0, {0xc, 0});
+    guest_call_thiscall(RD32(RD32(font)), font, {0x4f0dd4, 0x4f0dd4});   // normal colour
+    for (uint32_t i = 0; i < 3; i++) guest_call_thiscall(0x493ee0, font, {text + 24 * i, 28, 410 + 21 * i, 0, 0, 0, 0, 0});
+    WR32(0x53f790, 7);
+    R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
+    R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
+#endif
+}
+
 void apply_first_run_defaults() {
     uint32_t dw = 1920, dh = 1080;
     if (SDL_DisplayID d = SDL_GetPrimaryDisplay())

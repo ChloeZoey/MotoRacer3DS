@@ -143,6 +143,8 @@ GAME_HOOKS = {
     # Options page: every item registered (the rows' code ends here, also the Recomp page's jump
     # target): the 3DS's hidden rows are taken out of the up / down links (recomp_menu.cpp)
     0x44448F: "game_hook_options_rows_done",
+    # Controller settings page: its seven rows are drawn (3DS: the runtime's own buttons listed below them)
+    0x4456A9: "game_hook_controls_rows_done",
     0x444405: "game_hook_options_button_nav",
     0x44443B: "game_hook_options_button_nav",
     0x44448A: "game_hook_options_button_nav",
@@ -319,6 +321,12 @@ GAME_JUMP_HOOKS = {
     # writes "<action> RT" / "<action> Cross" ... into the row text [esp+0x58] and continues at its
     # draw; 0 = the game's "Button %d" / arrow icons (game_hooks.cpp)
     0x44548E: ("game_hook_joy_label", 0x44566A),
+    # Controller settings page (12, per frame 0x444f30): the binding capture of each mode (keyboard: the
+    # key pressed binds to the highlighted row; joypad 0x4450b6 / joystick 0x445100: the joystick input
+    # pressed, every frame, binds to it) -> skipped on the 3DS (read-only page, game_hooks.cpp)
+    0x44500D: ("game_hook_controls_capture", 0x445258),
+    0x4450B6: ("game_hook_controls_capture", 0x445258),
+    0x445100: ("game_hook_controls_capture", 0x445258),
     # Info button (item 21, would open the DIAGNOSTIC page 13) -> opens the Recomp page
     0x444983: ("game_hook_options_info", 0x4449A2),
     # Render-list flush 0x4af570: native per-vertex loops (untextured / textured), continuing after them

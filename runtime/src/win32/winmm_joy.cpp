@@ -193,7 +193,24 @@ bool wait_for_gamepad(uint32_t ms) {
 // by SDL's label for the pad), for the game's controller settings screen; nullptr: keep the game's
 // own text / arrow (steering, a raw joystick without a gamepad mapping, no controller, the PSP).
 const char *pad_input_label(int32_t input) {
-#if defined(__PSP__) || defined(__3DS__)
+#if defined(__3DS__)
+    // the console's own buttons (sdl_3ds.cpp: joyGetPosEx buttons 1-8 = A, B, X, Y, L, R, Select, Start;
+    // X / Y axes = Circle Pad + D-pad); ZR / ZL press buttons 1 / 2 (joyGetPosEx above)
+    switch (input) {
+    case -2: case -3: return "Circle Pad / D-Pad";   // (the row's action says left / right)
+    case -4: return "Circle Pad up";
+    case -5: return "Circle Pad down";
+    case 0: return "A / ZR";
+    case 1: return "B / ZL";
+    case 2: return "X";
+    case 3: return "Y";
+    case 4: return "L";
+    case 5: return "R";
+    case 6: return "SELECT";
+    case 7: return "START";
+    default: return nullptr;
+    }
+#elif defined(__PSP__)
     (void)input;
     return nullptr;
 #else
