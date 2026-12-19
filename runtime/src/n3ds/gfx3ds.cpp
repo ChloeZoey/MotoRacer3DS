@@ -354,10 +354,21 @@ void frame_begin(bool sync, uint32_t ticket) {
     const uint64_t t0 = now_us();
     static u32 last_vblank = 0;
     STAGE("frame_begin: C3D_FrameSync");
+    if (sync && last_vblank && C3D_FrameCounter(0) - last_vblank >= 2) rstats.late++;   // a refresh showed no new frame
     if (sync && C3D_FrameCounter(0) == last_vblank) C3D_FrameSync();
     if (sync) last_vblank = C3D_FrameCounter(0);
     STAGE("frame_begin: C3D_FrameBegin");
     C3D_FrameBegin(0);   // waits for the GPU to finish the previous frame
+    {   // the previous frame's citro3d CPU time (begin .. end) and GPU time (submission .. queue finished)
+        static bool any = false;
+        if (any) {
+            const float g = C3D_GetDrawingTime(), c = C3D_GetProcessingTime();
+            rstats.gpu_ms += g; rstats.cpu_ms += c; rstats.timed++;
+            if (g > rstats.gpu_max) rstats.gpu_max = g;
+            if (c > rstats.cpu_max) rstats.cpu_max = c;
+        }
+        any = true;
+    }
     STAGE("frame: recording GPU commands");
     if (ticket > 0 && done() < ticket - 1) done_v.store(ticket - 1, std::memory_order_release);
     rstats.sync_wait_us += now_us() - t0;
@@ -624,14 +635,21 @@ void stats_tick() {
     const RStats r = rstats;   // the render thread's counters (approximate snapshot)
     const uint32_t frames = r.frames - prev.frames;
     const double per = frames ? 1.0 / 1000.0 / frames : 0.0;
-    log("3ds gpu: %.1f fps | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | replay %.2f ms/frame "
-        "(vsync/gpu wait %.2f, frame end %.2f), game: hand-over %.2f ms/frame (waiting %.2f) | c3d cpu %.2f ms gpu %.2f ms | "
-        "%s | linear free %u KB\n",
-        frames / secs, r.draws - prev.draws, stats.merged, r.tris - prev.tris, r.clears - prev.clears, stats.flushes,
-        stats.tex_converts, (r.cpu_present_us - prev.cpu_present_us) * per, (r.sync_wait_us - prev.sync_wait_us) * per,
-        (r.frame_end_us - prev.frame_end_us) * per,
-        stats.record_present_us * per, (game_wait_us - prev_wait) * per, C3D_GetProcessingTime(), C3D_GetDrawingTime(),
-        async_on ? "render thread" : "sync", static_cast<unsigned>(linearSpaceFree() >> 10));
+    // c3d cpu / gpu: citro3d's per-frame times (frame begin .. end; submission .. GPU queue finished),
+    // averaged over the window, with the window's maximum; late: presents a refresh or more after the
+    // previous one (a refresh showed the same picture again)
+    const uint32_t timed = r.timed - prev.timed;
+    const float tdiv = timed ? static_cast<float>(timed) : 1.f;
+    log("3ds gpu: %.1f fps, late %u | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | replay %.2f ms/frame "
+        "(vsync/gpu wait %.2f, frame end %.2f), game: hand-over %.2f ms/frame (waiting %.2f) | c3d cpu %.2f ms (max %.2f) "
+        "gpu %.2f ms (max %.2f) | %s | linear free %u KB\n",
+        frames / secs, r.late - prev.late, r.draws - prev.draws, stats.merged, r.tris - prev.tris, r.clears - prev.clears,
+        stats.flushes, stats.tex_converts, (r.cpu_present_us - prev.cpu_present_us) * per,
+        (r.sync_wait_us - prev.sync_wait_us) * per, (r.frame_end_us - prev.frame_end_us) * per,
+        stats.record_present_us * per, (game_wait_us - prev_wait) * per, (r.cpu_ms - prev.cpu_ms) / tdiv, r.cpu_max,
+        (r.gpu_ms - prev.gpu_ms) / tdiv, r.gpu_max, async_on ? "render thread" : "sync",
+        static_cast<unsigned>(linearSpaceFree() >> 10));
+    rstats.cpu_max = rstats.gpu_max = 0.f;   // (the render thread may race this reset: a window's max is approximate)
     prev = r;
     prev_wait = game_wait_us;
     stats = Stats{};

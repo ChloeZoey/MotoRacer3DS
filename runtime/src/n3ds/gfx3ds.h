@@ -125,6 +125,8 @@ struct RStats {
     uint64_t cpu_present_us;      // replay: frame begin .. frame end (with the vsync / GPU wait)
     uint64_t sync_wait_us;        // of which waiting in frame begin
     uint64_t frame_end_us;        // of which in C3D_FrameEnd (submission, cache flush)
+    uint32_t late, timed;         // presents after a missed refresh; frames with citro3d times
+    float cpu_ms, gpu_ms, cpu_max, gpu_max;   // citro3d's per-frame CPU / GPU times: sums, window maxima
 };
 extern Stats stats;
 extern RStats rstats;
