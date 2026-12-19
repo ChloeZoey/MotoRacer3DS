@@ -135,8 +135,13 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   Enter, main menu; record page (row 1 marked by a temporary harness after a 1-lap warped race) "ab1!" ->
   initials AB1 shown in row 1. The applet itself (dialog, OK / cancel, return to the game with the
   picture intact) only on hardware / by hand in Azahar.
-- Touch screen: unused for now (the bottom screen is the graphics backend's: race HUD). A later option:
-  taps as mouse clicks in the 640x480 menus once the backend says where the menu is drawn.
+- Play Link (local wireless, 31-link-multiplayer.md): the session page and the lobby were mouse-only.
+  The runtime gives their items D-pad links laid out as on screen (`menu_nav.cpp`, the game's own key
+  handler moves the highlight, A clicks); Y in the lobby opens the software keyboard for a chat line
+  (fed to the game a character per frame from the page's own hook; `MOTORACER_SWKBD_TEXT` works for it).
+- Touch screen: unused for now (the bottom screen is the graphics backend's: race HUD). Taps as mouse
+  clicks in the 640x480 menus would need the bottom screen to show the menu (they are drawn on the top
+  screen); not done for Play Link, whose pages work with the D-pad.
 - `MOTORACER_FAKE_HID` (dev, env.txt): a script of 3DS button presses replacing the real HID state
   (`3000 A 500 +ZR 2000 -ZR CL START`: ms waits, taps, +press / -release; CL CR CU CD = Circle Pad held
   fully left / right / up / down). Exercises the real path (HID state → SDL events and gamepad state →

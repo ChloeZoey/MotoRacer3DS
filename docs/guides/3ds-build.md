@@ -62,7 +62,7 @@ versions, checksum-verified — into `build/cia-tools`.)
 | Circle Pad / D-pad | steer | move |
 | R / L | gear up / down (manual gears) | — |
 | X | stunts / turbo | — |
-| Y (hold) | rear view (look back) | — |
+| Y (hold) | rear view (look back) | Play Link lobby: type a message |
 | Start | pause | back |
 | Select | speedometer on / off | — |
 | HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |
@@ -74,6 +74,25 @@ Typing: when a race earns a place in the TOP 5, the 3DS keyboard opens for your 
 letters or digits); Y opens it again, and without it the D-pad works too (up / down picks a letter,
 right or A keeps it, left or B deletes, Start confirms). On the ENTER YOUR NAME screen at the start,
 pick letters with the D-pad and A, or press Y to type the name (up to 8 letters) on the keyboard.
+
+## Play Link: two consoles over local wireless
+Two 3DS consoles in the same room can race each other (no internet, no access point: the consoles talk
+directly). Each console needs this build and its own copy of the game files.
+1. Make sure the wireless is on (the switch / Home Menu setting; not in Sleep or flight mode).
+2. On both: main menu › **Play Link** › **Local wireless** (A).
+3. Console 1: the cursor is on **New game**: press A. You are the host; the lobby opens.
+4. Console 2: wait a second or two until the host's game shows in the **Games** list (its riders show
+   on the right); the cursor is on **Join**: press A.
+5. Console 2: the cursor is on **Validate**: press A when ready (the rider's light turns on).
+6. Console 1: once every rider is ready, **Start** appears and the cursor moves to it: press A.
+
+In these menus the D-pad moves the highlight between everything on the page (Games list rows, the
+track / laps / features arrows, rider rows, the buttons) and A presses it, as a click would. B is Back
+/ Disconnect. In the lobby, **Y** opens the keyboard: the message shows next to your name on every
+console (a new message replaces it). If a console sleeps or leaves, the others drop it after about 10 seconds.
+
+(Play Link is part of the 3DS build by default. A build folder made before it was can still have it
+off: `rm -rf build/3ds` and run the script again.)
 
 ## What the script does
 1. Checks for podman or docker (or the devkitPro in `DEVKITPRO`) and builds the toolchain image from

@@ -2,8 +2,9 @@
 
 Owner request (low priority): local wireless multiplayer on the 3DS, starting from the game's own
 multiplayer mode (Play Link). Status: works on desktop over UDP (two instances on one PC raced each
-other). Builds for the 3DS with a local-wireless (UDS) transport, but the 3DS transport has not been
-tested yet. Off by default: CMake `-DMOTORACER_LINK=ON`.
+other), with the mouse or only a controller / the keyboard. The 3DS build has a local-wireless (UDS)
+transport and controller navigation; hosting works in Azahar, joining needs two consoles (untested).
+CMake `MOTORACER_LINK`: on by default for the 3DS, off elsewhere (`-DMOTORACER_LINK=ON`).
 
 ## How the game does multiplayer (game.EXE, DirectPlay 2)
 - Imports: `DPLAYX` ordinal 1 `DirectPlayCreate` (thunk `0x4b1b52`, called from `0x4542e1`) and
@@ -114,26 +115,71 @@ tested yet. Off by default: CMake `-DMOTORACER_LINK=ON`.
   keyboard autokeys:
   - Play Link lists "Local wireless", and DirectPlayCreate works.
   - On the session page, udsInit and the background udsScanBeacons run without errors and find
-    nothing. The page keeps running (46 fps reported). New game was not tried: the page is
-    mouse-only, see 1 below.
+    nothing. The page keeps running (46 fps reported). New game: see "Tested (navigation and chat)"
+    below (the page was mouse-only then).
+
+## Controller navigation and chat (2026-12-19)
+- How the menus take keys: the menu object `[0x4dc0c4]` holds the page's items (count +0x40, 0x58 bytes
+  each from +0x44: shortcut key +0x54, type +0x58 (2 = sprite button, 1 = text), sprite +0x64, x / y
+  +0x78 / +0x7c (-1: the sprite's own position), nav mask +0x84). Cursor +0x10, activated item +0x18,
+  mouse mode +4 (the hover hit test 0x40c0c0 sets the cursor; any key but Shift / Ctrl clears it, a
+  WM_MOUSEMOVE sets it). Key handler 0x40a0f0: a shortcut match activates that item at once; arrows
+  follow the cursor item's mask (0xff = stay; with no cursor, any arrow picks item 0); Enter / Space
+  activate the cursor item; Tab steps through all items. Pages re-register every item on every frame.
+- Session page 7 (per frame 0x449680), items: 0 Back (Esc), 1 New game, 2 Join (with a game listed),
+  then with 2+ games the list's scroll arrows (shortcuts Up / Down: they select the next / previous
+  game), the scroll bar (8+ games), the 8 rows of the Games list (shortcuts VK_NUMPAD1-8; a click on a
+  row selects game `[0x5409b8]` + row into `[0x4e9104]`), and Refresh (`[0x504bc0]`) when
+  `[0x4dc044]` = 0. The game's masks: Back ↔ New game, Join and the rows → Back / Join only, so the
+  arrows never reached Join or the list (and with 2+ games Up / Down were taken by the scroll arrows).
+- Lobby page 8 (per frame 0x44aee0): 0 Disconnect (Esc), client: 1 Validate / Unvalidate
+  (`[0x5049cc]` / `[0x5049d0]`), the 8 rider rows (a click on the own row switches its ready light, the
+  host's click on an empty / computer slot cycles it), the mode bar, A-T, the Features / laps / track
+  arrows, Reverse / Pocket toggles when unlocked, and the host's Start (`[0x5049b0]`, once every rider
+  is ready). Every mask was 0xffffffff.
+- Chat (0x44c4fc): the last WM_CHAR (`0x51be90`) goes to the player's line only while the pointer
+  (`0x519fe8` / `0x519fea`, int16) is over the Messages panel (x 47-606, y 41-225) and the menu is in
+  keyboard mode. It is a live line per rider, shown in that rider's row on every machine as it is typed
+  (each character is sent, 0x456ef0); Backspace deletes, Enter clears the line.
+- What the runtime does (`runtime/src/game/menu_nav.cpp`, `game_hook_link_menu_nav` at 0x449bba and
+  0x44b796, after the registrations, before the hit test):
+  - Each item's mask becomes its nearest neighbour on screen per direction (centres clearly that way,
+    score = gap that way + 3x the gap across + a little of the centre offset). Works with every input
+    that sends arrows: D-pad / stick on desktop pads, the 3DS and the PSP, and the keyboard.
+  - Session page: empty rows are skipped; Up / Down are no longer the scroll arrows' shortcuts; the
+    cursor on a row selects that game (its riders show on the right), as a click does.
+  - Both pages open in keyboard mode with a cursor: Join, else New game; in the lobby Start, Validate,
+    else the player's own row (A = ready light). Never Back / Disconnect (A would leave). When Start
+    appears and the host's cursor is on its own row, the cursor moves to Start. Moving the mouse gives
+    the mouse back its hover.
+  - Lobby chat (3DS): Y opens the system keyboard ("Message to the other riders", 48 characters);
+    printable ASCII is fed one character per frame from the hook (Enter first, so it replaces the
+    line), with the pointer parked over the Messages panel and put back after. Desktop: type with the
+    pointer over the panel (the game's own way); `MOTORACER_SWKBD_TEXT` (dev) stands in for the 3DS
+    keyboard on Y there too.
+  - `MOTORACER_MENU_DUMP=1` (dev) logs the items (box, shortcut, mask) and every cursor change.
+- Touch (bottom screen as a mouse) was not added: the menus are drawn on the top screen and the bottom
+  screen shows nothing matching them, so a tap would have no visible target; D-pad navigation covers
+  every item.
+
+## Tested (navigation and chat)
+- Desktop, two instances (UDP), pad buttons only (autokeys `PAD:`) from the intro to the race: A hosts
+  (cursor on New game), B's session page lists the game with the cursor on Join, A joins; B's lobby
+  opens on Validate, A validates; on A Start appears and takes the cursor, A starts; both race Speed
+  Bay (POS 1/2 and 2/2, each sees the other). Chat: Y with the dev text on each, each line shows in
+  its rider's row on both screens. D-pad moves checked in the cursor log (New game ↔ Back, Join up /
+  down / left / right, rider rows, lobby arrows).
+- 3DS, one Azahar (no room), `MOTORACER_FAKE_HID` only: Play Link → Local wireless → session page
+  (cursor on New game; RIGHT → Back, LEFT → New game), A: `net: local wireless network up (8 nodes)`,
+  hosting, lobby. Y with `MOTORACER_SWKBD_TEXT`: "3DS here" in the host's row; D-pad moves the
+  highlight over the rows and the mode bar. Joining needs a second console (or two Azahars in a room).
 
 ## What remains
-1. **Menu input on the 3DS.** The session page (7) and the lobby (8) are mouse-driven: the arrow keys
-   do not reach New game / Join / the Games list / Validate / Start. The page-7 buttons are
-   registered with `0x40bef0` around `0x4498d5`-`0x449ba2`. The lobby is in the `0x44b1c7`-`0x44b76e`
-   and `0x44d172`-`0x44d4f7` registration runs.
-   - Either give them nav masks, as `game_hook_main_menu_button_nav` does for the main menu
-     (18-main-menu-modes.md),
-   - or map bottom-screen touches to mouse clicks in the 640x480 menus (noted as an option in
-     30-3ds-port.md).
-   - Without one of them a 3DS player cannot create or join a game. The lobby's chat needs typed
-     text: the swkbd path in host_window.cpp could serve it.
-2. **UDS on hardware / two emulators.** It is unverified: UDS timing, how long a udsScanBeacons call
-   blocks, and behaviour on sleep / HOME (UDS drops the network on sleep; the session layer then
-   times out and the game gets DESTROYPLAYER / DPSYS_HOST).
-3. Windows desktop backend (winsock); macOS uses the POSIX file (untested).
-4. A 3DS build switch for players (package.sh / docs) once 1 and 2 are done; the default stays OFF
-   until then.
+1. **UDS on hardware / two emulators.** Unverified: joining over UDS, UDS timing, how long a
+   udsScanBeacons call blocks, and behaviour on sleep / HOME (UDS drops the network on sleep; the
+   session layer then times out and the game gets DESTROYPLAYER / DPSYS_HOST). The swkbd applet over a
+   running UDS session (the session keeps its worker thread; 10 s timeout) is also untested.
+2. Windows desktop backend (winsock); macOS uses the POSIX file (untested).
 
 ## Risks / budget
 - CPU: the game's own network work is one 60-byte message per tick plus a Receive loop.
