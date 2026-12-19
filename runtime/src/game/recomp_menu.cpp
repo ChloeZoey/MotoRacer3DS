@@ -67,6 +67,8 @@ std::vector<Row> make_rows() {
     using settings::edit;
     using settings::save;
     return {
+#ifndef __3DS__   // 3DS: the display's 60 Hz with vsync, set at load (settings.cpp); the filter, HUD scale
+                 // and widescreen crop are the desktop renderer's (the 3DS lays out its own picture)
         {"FRAME RATE",
          [] {
              int r = settings::get().frame_rate, hz = host::display_refresh_rate();
@@ -105,6 +107,7 @@ std::vector<Row> make_rows() {
              edit().hud_scale = k;
              save("HudScale", k <= 0 ? "auto" : num(k));
          }},
+#endif
         {"DRAW DISTANCE",
          [] {
              float d = settings::get().draw_distance;
@@ -115,11 +118,13 @@ std::vector<Row> make_rows() {
              edit().draw_distance = d;
              save("DrawDistance", num(d));
          }},
+#ifndef __3DS__
         {"WIDESCREEN CROP", [] { return std::string(settings::get().widescreen ? "AUTO" : "OFF"); },
          [] {
              edit().widescreen = !settings::get().widescreen;
              save("Widescreen", settings::get().widescreen ? "auto" : "off");
          }},
+#endif
         {"GAMEPAD IN MENUS", [] { return std::string(on_off(settings::get().controller_menus)); },
          [] {
              edit().controller_menus = !settings::get().controller_menus;
@@ -233,6 +238,60 @@ extern "C" int game_hook_options_action(void) {
     }
     return 1;
 }
+
+// ---------- 3DS: options the console must not change ----------
+// The game's Options rows that would break or degrade the 3DS picture are not shown: D3D (item 5; OFF
+// is the game's software renderer, never meant for the 3DS backend), SCREEN MODE and 16/9 MODE (items
+// 9, 10; the 3DS mode is the top screen's 400x240 band, forced at the options load: game_hooks.cpp).
+// Their code is skipped (no label, no value), and each still registers an empty item off the page so
+// the game's item numbers (its dispatch and nav masks) stay the same; the up / down links then step
+// over them (game_hook_options_rows_done). The rows below keep their places (a blank line each).
+// The Recomp page hides its desktop-only rows on the 3DS (make_rows).
+#ifdef __3DS__
+namespace {
+constexpr uint32_t HIDDEN_ROWS[] = {5, 9, 10};
+bool hidden_item(uint32_t i) {
+    for (uint32_t h : HIDDEN_ROWS) if (h == i) return true;
+    return false;
+}
+}  // namespace
+
+extern "C" int game_hook_options_hide_row(void) {
+    if (page_open) return 0;   // (the Recomp page skips the game's rows itself)
+    if (!text_mem) text_mem = heap_alloc(SLOT * 64, true);
+    const uint32_t menu = RD32(MENU);
+    const uint32_t first = RD32(menu + 0x40), n = first == 5 ? 1 : 2;   // D3D, or SCREEN MODE + 16/9 MODE
+    uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
+    const uint32_t empty = put_string(60, "");
+    const uint32_t pt = text_mem + 61 * SLOT;
+    WR32(pt, 2000);   // off the page: no mouse hit
+    WR32(pt + 4, 2000);
+    for (uint32_t i = 0; i < n; i++) guest_call_thiscall(ADD_ITEM, menu, {pt, empty, font(), 0xffffffffu, 0, 0xffffffffu, 0});
+    R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
+    R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
+    return 1;
+}
+
+extern "C" void game_hook_options_rows_done(void) {
+    if (page_open) return;
+    const uint32_t menu = RD32(MENU), count = RD32(menu + 0x40);
+    if (count < 12) return;
+    for (uint32_t i = 0; i < count && i < 32; i++) {
+        const uint32_t at = menu + 0x84 + 0x58 * i;
+        uint32_t mask = RD32(at);
+        if (hidden_item(i)) continue;
+        uint32_t up = mask >> 24, down = (mask >> 16) & 0xff;
+        while (up != 0xff && hidden_item(up)) up = up ? up - 1 : 0xff;
+        while (down != 0xff && hidden_item(down)) down = down + 1 < count ? down + 1 : 0xff;
+        WR32(at, up << 24 | down << 16 | (mask & 0xffffu));
+    }
+    const uint32_t cur = RD32(menu + MENU_CURSOR);   // (never left on a hidden row)
+    if (cur < count && hidden_item(cur)) WR32(menu + MENU_CURSOR, cur + 1 < count && !hidden_item(cur + 1) ? cur + 1 : 11);
+}
+#else
+extern "C" int game_hook_options_hide_row(void) { return 0; }
+extern "C" void game_hook_options_rows_done(void) {}
+#endif
 
 // ---------- the "Recomp" button image ----------
 // The Info button's label is part of its sprite (LEZ1-packed TGA, unpacked by 0x43eb00 into RGB565

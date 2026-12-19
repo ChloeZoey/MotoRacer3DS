@@ -110,6 +110,17 @@ void load(const std::string &game_dir) {
     }
     if (auto v = get("recomp", "widescreen")) s.widescreen = strcasecmp(v->c_str(), "off") && strcasecmp(v->c_str(), "0");
     if (const char *e = getenv("MOTORACER_EXTRA_ARGS")) s.game_args += std::string(" ") + e;   // dev
+#ifdef __3DS__
+    // 3DS: graphics keys the console's backend depends on, whatever an ini copied from a PC (or edited)
+    // says (docs/notes/30-3ds-port.md, "Options hidden on the 3DS"): the display's rate with vsync (60 Hz
+    // with the interpolated 30 Hz logic), Direct3D (the software renderer is not supported here), the
+    // runtime's display modes on (its mode table holds the 3DS's 400x300 top-screen mode: without it the
+    // races run 640x480 4:3 with the HUD on the top screen). Dev env overrides still apply.
+    if (!getenv("MOTORACER_FRAMERATE")) s.frame_rate = -2;
+    if (!getenv("MOTORACER_VSYNC")) s.vsync = true;
+    if (!getenv("MOTORACER_RENDERER")) s.d3d = true;
+    s.custom_modes = true;
+#endif
     if (s.d3d) {
         // GOG's launcher adds these when its D3D / ZBuffer options are on.
         if (s.game_args.find("-D3D") == std::string::npos) s.game_args += " -D3D";

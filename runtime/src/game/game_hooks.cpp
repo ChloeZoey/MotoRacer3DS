@@ -409,6 +409,15 @@ extern "C" void game_hook_fullscreen_loaded(void) {
         log("display: the game's windowed mode (FullScreen 0 in its options) -> fullscreen (no windows here)\n");
         WR32(FULLSCREEN, 1);
     }
+#ifdef __3DS__
+    // the Options rows the 3DS hides (recomp_menu.cpp): D3D on (OFF = the software renderer); 16/9 MODE
+    // (its menu copy here, the live one at 0x4dc0d4 is read from "Mode_169" just after) and the 3DS
+    // screen mode are set by the per-frame mode code once the options are loaded (psp_profile)
+    if (RD32(D3D_OFF)) {
+        log("display: D3D OFF (software renderer) in the game's options -> on\n");
+        WR32(D3D_OFF, 0);
+    }
+#endif
 }
 // 0x486dc3, test of strstr(provider, "IPX"): our provider counts as IPX, the one that needs no dialog.
 extern "C" void game_hook_link_provider(void) {
@@ -685,6 +694,16 @@ void frame_tick() {
     load_state();
     if (!defaults_applied && options_loaded) apply_first_run_defaults();
     if (options_loaded) apply_controller_preset();
+#ifdef __3DS__
+    // 16/9 MODE is not offered on the 3DS (the Options row is hidden, recomp_menu.cpp): a saved OFF
+    // (menu copy 0x504e80, live flag 0x4dc0d4) is put back on
+    if (options_loaded && (!RD32(MODE_169) || !RD32(0x4dc0d4))) {
+        WR32(MODE_169, 1);
+        WR32(0x4dc0d4, 1);
+        reselect = true;
+        log("3DS: 16/9 MODE on (not an option here)\n");
+    }
+#endif
     if (options_loaded && psp_profile() && remembered[1].w != HANDHELD_W) {
         WR32(MODE_169, 1);
         remembered[1] = {HANDHELD_W, HANDHELD_H};

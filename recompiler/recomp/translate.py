@@ -135,6 +135,9 @@ GAME_HOOKS = {
     0x40BF5E: "game_hook_button_unpacked",
     # Options page: the Accept / Info / Data disk button registrations (0x40bef0, nav mask at
     # [esp+8]); the runtime makes left/right move along the row (the game's masks skip buttons).
+    # Options page: every item registered (the rows' code ends here, also the Recomp page's jump
+    # target): the 3DS's hidden rows are taken out of the up / down links (recomp_menu.cpp)
+    0x44448F: "game_hook_options_rows_done",
     0x444405: "game_hook_options_button_nav",
     0x44443B: "game_hook_options_button_nav",
     0x44448A: "game_hook_options_button_nav",
@@ -299,6 +302,11 @@ GAME_JUMP_HOOKS = {
     0x44329A: ("game_hook_options_rows", 0x44448F),
     # dispatch of the activated item (esi) -> the Recomp page handles its items
     0x444504: ("game_hook_options_action", 0x4449A2),
+    # 3DS: rows the console must not change are not drawn (recomp_menu.cpp, game_hook_options_hide_row):
+    # D3D (item 5: OFF is the software renderer) -> the next row; SCREEN MODE and 16/9 MODE (items 9,
+    # 10: the 3DS mode is the top screen's) -> the WAVE OUTPUT row
+    0x443642: ("game_hook_options_hide_row", 0x44377C),
+    0x443A9B: ("game_hook_options_hide_row", 0x443CEA),
     # Controller settings rows 0x445380, joystick column (eax = the action's binding): the runtime
     # writes "<action> RT" / "<action> Cross" ... into the row text [esp+0x58] and continues at its
     # draw; 0 = the game's "Button %d" / arrow icons (game_hooks.cpp)
