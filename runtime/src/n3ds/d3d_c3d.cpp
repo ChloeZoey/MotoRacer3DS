@@ -558,6 +558,8 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
     const std::vector<Place> &elem_place = f.place;
     int cur_elem = -2;
     bool fresh = top && (f.clear_first || scr == g::TOP_RIGHT);   // just cleared to black, depth 1
+    const int chunk = g::early_chunk();   // early submission: a command list to the GPU every `chunk` draws
+    int since = 0;
     for (const Cmd &c : f.cmds) {
         if (c.kind == Cmd::Clear) {
             if (!top) continue;
@@ -605,6 +607,10 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
         C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(c.count), C3D_UNSIGNED_SHORT, c.idx);
         g::rstats.draws++;
         g::rstats.tris += c.count / 3;
+        if (chunk && ++since >= chunk) {
+            g::kick();
+            since = 0;
+        }
     }
 }
 
@@ -832,6 +838,13 @@ void bottom_background(bool race) {
     }
 }
 
+// The bottom screen of a presented frame: black, or the race HUD on its background.
+void bottom_screen(const Frame &f) {
+    g::draw_on(g::BOTTOM, true, 0x000000FF);
+    bottom_background(f.race);
+    if (f.race) replay(f, g::BOTTOM, Pass::Bottom, 0.f);
+}
+
 // Replays a recorded frame (render thread, or the game thread when synchronous). present: show it (race:
 // stereo + HUD on the bottom screen); otherwise only bring the top-left target up to date (for a
 // download), nothing shown.
@@ -842,20 +855,26 @@ void replay_frame(Frame &f) {
         g::rstats.frames++;
         g::set_stereo(f.stereo);
     }
+    // Early submission: the bottom screen first (small), so the GPU starts on it while the CPU builds the
+    // top screen; command lists go to the GPU every few draws and after each screen.
+    const bool early = g::early_chunk() != 0;
+    if (early && f.present) {
+        bottom_screen(f);
+        g::kick();
+    }
     // every pixel shown is written each frame (VRAM is not cleared on hardware; the stereo shift and
     // the 4:3 pictures leave parts of the target undrawn by the game)
     g::draw_on(g::TOP_LEFT, f.clear_first, 0x000000FF);
     replay(f, g::TOP_LEFT, Pass::Top, f.stereo ? -0.5f * f.sep : 0.f);
     if (f.present) bars(f, g::TOP_LEFT);
     if (f.stereo) {
+        g::kick();
         g::draw_on(g::TOP_RIGHT, true, 0x000000FF);
         replay(f, g::TOP_RIGHT, Pass::Top, 0.5f * f.sep);
         bars(f, g::TOP_RIGHT);
     }
     if (f.present) {
-        g::draw_on(g::BOTTOM, true, 0x000000FF);
-        bottom_background(f.race);
-        if (f.race) replay(f, g::BOTTOM, Pass::Bottom, 0.f);
+        if (!early) bottom_screen(f);
     } else {
         g::hide_targets();
     }

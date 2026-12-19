@@ -50,6 +50,11 @@ extern uint64_t game_wait_us;                   // time the game thread spent wa
 void frame_begin(bool sync, uint32_t ticket);
 void frame_end();
 void split();   // C3D_FrameSplit with this backend's command-list flush (before a memory fill in the frame)
+// Early submission (MOTORACER_3DS_EARLY, on by default): kick() ends the current command list and runs
+// the GPU queue at once, so the GPU draws it while the CPU builds the rest of the frame (citro3d alone
+// starts the GPU at frame end). early_chunk(): draws per command list (0: off, kick() does nothing).
+void kick();
+int early_chunk();
 bool in_frame();
 // Start drawing on a screen target; `clear`: fill colour (0xRRGGBBAA) and depth first.
 void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF);

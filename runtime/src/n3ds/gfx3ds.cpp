@@ -165,7 +165,8 @@ void tl_init() {
     gspSetEventCallback(GSPGPU_EVENT_P3D, tl_event, reinterpret_cast<void *>(TL_LIST), false);
 }
 
-// q_started: the queue was run in this frame (mid-frame, before C3D_FrameEnd).
+// Early submission (MOTORACER_3DS_EARLY): the queue runs during the frame (kick()), so the GPU draws
+// what was built so far while the CPU builds the rest. q_started: the queue was run in this frame.
 bool q_started = false;
 size_t quad_flushed = 0;
 void quad_flush();   // below: draw_quad's vertices written since the last flush, out of the CPU caches
@@ -212,6 +213,7 @@ volatile bool apt_suspended = false;
 #define STAGE(s) (in_render_thread ? stage_render : stage_game) = (s)
 thread_local bool in_render_thread = false;
 constexpr const char *RENDER_HANG = "sdmc:/3ds/MotoRacer/render_thread_hang.txt";
+bool render_hang_seen = false;   // RENDER_HANG exists: the fallback start (no render thread, no early submission)
 
 void watchdog_main(void *) {
     uint32_t last = frames_out;
@@ -307,6 +309,7 @@ void start_render_thread() {
     if (!force) {
         if (FILE *f = fopen(RENDER_HANG, "r")) {
             fclose(f);
+            render_hang_seen = true;
             log("3ds gfx: render thread off: it hung in an earlier run (%s; delete it to retry)\n", RENDER_HANG);
             return;
         }
@@ -394,6 +397,8 @@ void init() {
         if (!q) fatal("citro3d: quad arena (linear memory) failed");
     }
     start_render_thread();
+    if (early_chunk()) log("3ds gfx: early submission: a command list to the GPU every %d draws (MOTORACER_3DS_EARLY=0 turns it off)\n", early_chunk());
+    else log("3ds gfx: early submission off\n");
     for (uint32_t i = 0; i < 1024; i++) {
         morton_x[i] = static_cast<uint16_t>((i >> 3) * 64 + spread3(i & 7));
         morton_y[i] = static_cast<uint16_t>(spread3(i & 7) << 1);
@@ -585,6 +590,19 @@ void quad_flush() {
 }
 }  // namespace
 
+// MOTORACER_3DS_EARLY (docs/notes/30-3ds-port.md, Pipeline): 0 off; 1 on (a command list every 96
+// draws); N > 1: every N draws. Default on, except after a render thread hang (RENDER_HANG: the fallback
+// start turns off both; MOTORACER_3DS_EARLY=1 forces it).
+int early_chunk() {
+    static const int v = [] {
+        const char *e = getenv("MOTORACER_3DS_EARLY");
+        if (!e && render_hang_seen) return 0;
+        const int n = e ? atoi(e) : 1;
+        return n <= 0 ? 0 : n == 1 ? 96 : n;
+    }();
+    return v;
+}
+
 void split() {
     if (!framing) return;
     queue_room(2);   // this list and a memory fill after it
@@ -592,15 +610,26 @@ void split() {
     C3D_FrameSplit(cmdlist_flags());
 }
 
+void kick() {
+    if (!framing || !early_chunk()) return;
+    split();
+    if (!q_started) {
+        q_started = true;
+        if (!tl_start) tl_start = svcGetSystemTick();
+    }
+    // runs what is queued; while the queue is active, libctru starts each later entry as it is added
+    gxCmdQueueRun(gxq());
+}
+
 namespace {
-uint64_t early_wait_us = 0;   // render side: frame end waiting for entries run mid-frame
+uint64_t early_wait_us = 0;   // render side: frame end waiting for the early entries
 }
 
 void frame_end() {
     if (!framing) return;
     quad_flush();
-    if (q_started) {   // run mid-frame: let the queue finish and empty it (see queue_drain_midframe)
-        STAGE("frame_end: waiting for the mid-frame queue");
+    if (q_started) {   // early submission: let the queue finish and empty it (see queue_drain_midframe)
+        STAGE("frame_end: waiting for the early command lists");
         const uint64_t w0 = now_us();
         queue_drain_midframe();
         early_wait_us += now_us() - w0;
