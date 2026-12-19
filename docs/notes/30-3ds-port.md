@@ -161,7 +161,7 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   finished (20 ms blocks; looks every 2–5 ms): the game's sounds queue 5 blocks (100 ms latency), the
   CD music 12 (240 ms: SD reads, Ogg decoding). Cores: New 3DS core 2 for both; old 3DS the system core
   (`APT_SetAppCpuTimeLimit(30)`, one thread allowed) for the game's sounds and the application core for
-  the CD. Priority 0x18 (above the game thread's 0x2f). The threads never write the log file (an SD
+  the CD. Priority 0x19 (above the game thread's 0x2f, below the graphics render thread's 0x18 on core 2). The threads never write the log file (an SD
   write would hold up a block): the game thread logs their statistics every minute, or every 10 s when
   a channel ran dry: `audio: channel N: B blocks, ran dry D times since the last report, slowest block X
   ms of 20`; with MOTORACER_PROF also the profiler's `prof: audio: ... late` line.
@@ -257,6 +257,11 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   `post()` had returned — which only means the frame two back was taken, not finished: its replay could
   still be in its vsync / GPU wait or drawing, and then drew from a vector being refilled (garbage
   draws, possibly a GPU hang). Now `g::wait_job(slot)` waits until no queued or running job uses that slot.
+  Priority 0x18 on core 2 (the highest an application thread may take: 0x17 fails to create), above the
+  audio threads (now 0x19): the CD thread there takes up to ~13 ms for a block on hardware, which would
+  otherwise delay a replay past its vblank; audio queues 100-240 ms (Azahar with music: 0 dry blocks).
+  `MOTORACER_3DS_RENDER_PRIO=0x20` (dev) gives the old priority. Note: the MOTORACER_PROF sampler is also
+  0x18 on core 2, so it can lose samples while the render thread works.
   Pipeline: frame N replaying (or waiting for its vblank), N+1 queued, N+2 recorded; a game-thread spike
   of up to a frame is absorbed by the queued frame. Latency up to one frame more than sync.
 - APT: the HOME Menu, library applets (software keyboard) and sleep suspend the program inside

@@ -194,10 +194,17 @@ void start_render_thread() {
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
     if (!n3ds) { log("3ds gfx: old 3DS: replay on the game thread\n"); return; }
-    // core 2, below the audio threads (0x18) and above the game thread's 0x2f
-    render_thread = threadCreate(render_main, nullptr, 32 * 1024, 0x20, 2, true);
+    // Core 2, priority 0x18 (the highest an application thread may take; 0x17 fails), above the audio
+    // threads there (0x19, sdl_3ds.cpp): the CD stream's thread takes up to ~13 ms for a block (hardware
+    // log: Ogg decoding, SD reads; 75-80 ms when a track opens), which at a higher priority would push a
+    // frame's replay past its vblank; the audio queues 100-240 ms, so the render thread's ~4 ms of work
+    // per frame (it blocks for the vblank / GPU otherwise) cannot starve it.
+    // MOTORACER_3DS_RENDER_PRIO (dev): another priority (0x20 was the first one: below the audio).
+    const char *pe = getenv("MOTORACER_3DS_RENDER_PRIO");
+    const int prio = pe ? static_cast<int>(strtol(pe, nullptr, 0)) : 0x18;
+    render_thread = threadCreate(render_main, nullptr, 32 * 1024, prio, 2, true);
     async_on = render_thread != nullptr;
-    log("3ds gfx: render thread %s\n", async_on ? "on core 2 (MOTORACER_3DS_SYNC=1 turns it off)" : "failed: replay on the game thread");
+    log("3ds gfx: render thread %s (priority 0x%x)\n", async_on ? "on core 2 (MOTORACER_3DS_SYNC=1 turns it off)" : "failed: replay on the game thread", prio);
 }
 
 uint32_t spread3(uint32_t v) { return (v & 1) | ((v & 2) << 1) | ((v & 4) << 2); }

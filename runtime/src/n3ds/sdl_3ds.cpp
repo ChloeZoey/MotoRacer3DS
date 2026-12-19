@@ -654,11 +654,14 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID, SDL_AudioStream *s) {
     }
     // Core: New 3DS, the third core (all streams); old 3DS, the system core for the first stream (the
     // game's sounds, which open first) and the application core for the rest (the CD music: it
-    // mostly waits for the SD card). Priority above the game thread (0x2f); 32 KB of stack.
+    // mostly waits for the SD card). Priority 0x19: above the game thread (0x2f), below the graphics
+    // render thread on core 2 (0x18, the highest an application thread may take: its ~4 ms of replay
+    // per frame must not wait behind a CD block's decoding; the queued audio covers 100-240 ms).
+    // 32 KB of stack.
     s->core = is_new3ds ? 2 : syscore_ok ? 1 : -2;
     s->running = true;
-    s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x18, s->core, false);
-    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x18, s->core = -2, false);
+    s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x19, s->core, false);
+    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x19, s->core = -2, false);
     if (!s->thread) {
         s->running = false;
         return SDL_SetError("audio: cannot create the stream's thread");
