@@ -67,8 +67,10 @@ versions, checksum-verified — into `build/cia-tools`.)
 | Select | speedometer on / off | — |
 | HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |
 
-The race buttons can be changed in the game's own Options › Controls (the 3DS layout is only set over
-the game's factory bindings).
+The layout is fixed: Options › **config** (next to CONTROLLER, which reads "3DS" and cannot be changed)
+shows the race buttons in 3DS terms, with Start / Select / Y listed below them; nothing there can be
+rebound (B or Start goes back). The layout is put back at every start, whatever the saved options
+say (also after rebinding with an older build), without touching the other options.
 
 Typing: when a race earns a place in the TOP 5, the 3DS keyboard opens for your initials (up to 3
 letters or digits); Y opens it again, and without it the D-pad works too (up / down picks a letter,

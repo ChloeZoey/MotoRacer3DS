@@ -99,7 +99,8 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   shoulders, Select = back (speedometer), Start, D-pad. Circle Pad = left stick (±150 → ±32767, up
   negative as SDL), C-stick (New 3DS, `irrstCstickRead`; its digital directions without ir:rst) =
   right stick, ZL / ZR (New 3DS, digital) = trigger axes 0 / 32767.
-- Layout (`game_hooks.cpp` `k3dsJoy`, applied like the PSP's over the factory / Xbox bindings): A
+- Layout (`game_hooks.cpp` `k3dsJoy`; since 2026-12-19 fixed and put back at every start, see "Fixed
+  controls" below): A
   accelerate, B brake, Circle Pad / D-pad steer, R / L gear up / down, X stunts / turbo; Start pause,
   Select speedometer, Y (held) rear view. ZR / ZL press A / B in `joyGetPosEx` (`winmm_joy.cpp`, `__3DS__`) and never move
   the Y axis, so the Circle Pad's vertical never throttles. Player guide: docs/guides/3ds-build.md.
@@ -429,6 +430,53 @@ Owner: hide graphical options the user should not touch on this hardware. Remove
   `3DS: 16/9 MODE on (not an option here)`).
 - Azahar: the Options cursor goes 0, 1, 3, 4, 6, 7, 8, 11, ... down and back up (never 5, 9 or 10),
   screenshots of both pages checked.
+
+### Fixed controls (2026-12-19)
+Owner: the controller setting must not offer other input methods; the controls page should show the 3DS
+buttons; put back bindings that may have been changed by accident there.
+- Options › CONTROLLER (item 1: KEYBOARD / JOYPAD / JOYSTICK, Enter cycles `0x4e90d0`, applied to
+  `0x4dc11c` by config / Accept): jump hook `game_hook_options_controller_value` (0x4433eb ->
+  0x443497, `recomp_menu.cpp`) draws "3DS" as plain text at the value's place and registers an
+  off-page placeholder; `game_hook_options_rows_done` gives the config button (item 2, same row) the
+  value's up / down links (DIFFICULTY / DETAIL LEVELS: written, the placeholder has none) and points
+  links to item 1 at it (D-pad: DIFFICULTY -> config -> DETAIL LEVELS, checked with
+  `MOTORACER_MENU_DUMP=1`: cursor 0, 2, 3, 2, 0). CONTROLLER is JOYSTICK at every start (`game_hook_input_loaded`, pad-only hosts) and per
+  frame (`apply_controller_preset`).
+- The controls page (12, per frame 0x444f30) is read-only. The game shows one column, by `0x4e90d0`:
+  keys (KEYBOARD) or joystick inputs (JOYPAD / JOYSTICK: "%s Button %d", arrow icons for the axes), and
+  **binds whatever is pressed while it is open** to the highlighted row (`0x53f790`, Accelerate when it
+  opens; the rows have no D-pad links, the original picks a row with the mouse), removing it from the
+  row that had it: keyboard mode the key (0x44500d), joypad / joystick mode the joystick input polled
+  every frame (0x4450b6 / 0x445100 -> `0x418c60` -> `0x431140`). With a pad every press binds (A, B,
+  X, the D-pad = Y axis), and the polling stops the runtime's menu keys (`game_reads_pad`), so only
+  Start (always Escape) left the page — after being bound itself. That is how the owner's layout got
+  mixed up. Rebinding is not kept on the 3DS: the capture cannot tell a press meant to leave from one
+  meant to bind, the page cannot select rows without a mouse, and the runtime's own buttons (Start,
+  Select, Y, ZR / ZL mirroring A / B) depend on the fixed layout. Jump hooks at the three captures ->
+  0x445258 (`game_hook_controls_capture`, 3DS only): nothing binds, the game no longer polls the pad
+  there, so B / Start leave (Escape, the Back button's shortcut).
+- Names (`w32::pad_input_label`, 3DS): A / ZR, B / ZL, X, Y, L, R, SELECT, START, "Circle Pad /
+  D-Pad" for steering (the action says left / right), Circle Pad up / down; the rows read "Accelerate A
+  / ZR", "Turn Left Circle Pad / D-Pad", "Higher Gear R", ... (`game_hook_joy_label`). Under the rider
+  picture, left of Back (items: Back 260..380 x 420..460, rows 251..602 from y 148, 37 apart),
+  `game_hook_controls_rows_done` (0x4456a9) adds "START Pause", "SELECT Speedometer", "Y (hold) Rear
+  view" (the runtime's buttons, not game bindings) and clears the row highlight (`0x53f790` = 7: only
+  compared with the row numbers).
+- Reset (`apply_controller_preset`, 3DS branch, per frame once the options are loaded): CONTROLLER 2,
+  joystick column `k3dsJoy`, keyboard column the shipped CONFIG.BPT's (Up, Down, Left, Right, A, Z,
+  Space; the runtime's pad keys Escape / Tab / F7 must not drive). Logged once when anything differed:
+  `controller: 3DS layout put back (... was <row>:<key>/<joy> ...)`. The game saves the bindings and
+  CONTROLLER to CONFIG.BPT at exit; nothing else is touched (difficulty, volumes, names, records). No
+  version marker: every start, so a console that crashes before saving still starts with the layout.
+  `ControllerPreset=0` has no effect on the 3DS.
+- Azahar: a CONFIG.BPT saved (clean exit through Exit) by a build with a temporary test aid that set
+  JOYPAD and rebound every row (keys Esc, Tab, F7, Enter, Z, Space; joystick B, Start, Y down, Y,
+  none, A) -> `put back (was 0:27/1 1:9/7 2:118/-5 4:13/3 5:90/-1 6:32/0)`, Options shows CONTROLLER
+  3DS, the controls page the 3DS layout (A / X / D-pad / B pressed there: nothing changes, B leaves),
+  and a Speed Bay race driven with A: 0 -> 108 -> 123 km/h at race frames 150 / 450 / 750.
+- Scripted input in the menus (`MOTORACER_FAKE_HID`): a page starts in mouse mode with no item
+  selected; the first D-pad press only selects item 0, and presses during the page's transition are
+  lost. Options › config: `DOWN DOWN A` once the page has settled (~15 s after the main menu's A).
 
 ### Race layout: 400x240 top, HUD on the bottom
 - 3DS display mode 400x300 with the 3D band made 240 rows (`game_hook_band`, `MOTORACER_3DS_BAND`): the

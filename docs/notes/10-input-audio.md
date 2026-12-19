@@ -241,7 +241,8 @@ Owner played through menus (mouse + keyboard) and a race (keyboard): sound effec
   to the row text [esp+0x58] and continues at its draw `0x44566a`. Names per pad family from
   `SDL_GetGamepadType` (Xbox LB/RB/LT/RT/Back/Start, PlayStation L1/R1/L2/R2/Share/Options, Nintendo
   L/R/ZL/ZR/Minus/Plus), face buttons from `SDL_GetGamepadButtonLabel`; steering keeps the arrows; raw
-  joysticks and the PSP keep the game's text.
+  joysticks and the PSP keep the game's text. The 3DS names its own buttons (A / ZR, B / ZL, Circle Pad
+  / D-Pad, ...) and its page is read-only (docs/notes/30-3ds-port.md, "Fixed controls").
 
 ## Keys stuck after a macOS screenshot (owner report, 2026-11-15)
 - Owner: after Cmd+Shift+3 / Cmd+Shift+4 during a race, the arrows did not move the replay question's
