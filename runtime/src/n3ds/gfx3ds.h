@@ -42,6 +42,7 @@ void all_done();                    // after a synchronous transfer: everything 
 bool async();                                   // the render thread runs (else everything is synchronous)
 void post(void (*job)(void *), void *arg);      // waits until the previous job was taken, then queues this one
 void drain();                                   // waits until no job is queued or running
+void wait_job(void *arg);                       // waits until no job with this argument is queued or running
 extern uint64_t game_wait_us;                   // time the game thread spent waiting for the render thread
 
 // Frame: begin (waits for vblank pacing when `sync`, and for the GPU to finish the previous frame),

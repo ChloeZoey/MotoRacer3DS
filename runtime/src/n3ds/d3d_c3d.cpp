@@ -883,8 +883,10 @@ void render(bool present, bool race) {
     } else {
         g::drain();
     }
-    // the posted frame two before used this slot: post() below waits until that one was taken, and the
-    // render thread replays one at a time, so it is finished once the previous post returned
+    // The frame posted two before used this slot. The previous post() returning only means that frame was
+    // taken: its replay may still run (waiting for the vblank or the GPU, then drawing) while the next one
+    // is queued, and rewriting the slot under it (commands, placements) made it draw garbage. Wait for it.
+    if (async) g::wait_job(f);
     f->cmds.swap(cmds);
     cmds.clear();
     f->place = elem_place;

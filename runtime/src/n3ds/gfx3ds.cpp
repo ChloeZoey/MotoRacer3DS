@@ -74,6 +74,7 @@ CondVar job_cv;
 void (*job_fn)(void *) = nullptr;          // queued job
 void *job_arg = nullptr;
 bool job_running = false;
+void *running_arg = nullptr;               // the running job's argument
 bool async_on = false;
 Thread render_thread = nullptr;
 
@@ -81,11 +82,16 @@ uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
 
 // Hang watchdog (hardware debugging): each thread notes the step it is in; if no frame is presented for 10 s
 // (loads stall ~3-5 s), sdmc:/3ds/MotoRacer/hang.txt gets both threads' steps (written directly: the log may be stuck).
+// Not while the system has the application suspended (HOME Menu, software keyboard, sleep: see the APT
+// hook below). A hang inside the render thread's job also writes RENDER_HANG: the next start replays on
+// the game thread (sync), as a fallback, until the file is deleted or MOTORACER_3DS_ASYNC=1 forces it on.
 volatile const char *stage_game = "start";
 volatile const char *stage_render = "idle";
 volatile uint32_t frames_out = 0;
+volatile bool apt_suspended = false;
 #define STAGE(s) (in_render_thread ? stage_render : stage_game) = (s)
 thread_local bool in_render_thread = false;
+constexpr const char *RENDER_HANG = "sdmc:/3ds/MotoRacer/render_thread_hang.txt";
 
 void watchdog_main(void *) {
     uint32_t last = frames_out;
@@ -93,13 +99,22 @@ void watchdog_main(void *) {
     bool written = false;
     for (;;) {
         svcSleepThread(500000000LL);
-        if (frames_out != last) { last = frames_out; still = 0; written = false; continue; }
+        if (frames_out != last || apt_suspended) { last = frames_out; still = 0; written = false; continue; }
         if (++still < 20 || written) continue;
         written = true;
+        const bool render_stuck = async_on && strcmp(const_cast<const char *>(stage_render), "idle") != 0;
         if (FILE *f = fopen("sdmc:/3ds/MotoRacer/hang.txt", "a")) {
             fprintf(f, "no frame for 10 s after %lu frames: game thread at \"%s\", render thread at \"%s\", async %d\n",
                     static_cast<unsigned long>(frames_out), stage_game, stage_render, async_on ? 1 : 0);
             fclose(f);
+        }
+        if (render_stuck) {
+            if (FILE *f = fopen(RENDER_HANG, "w")) {
+                fprintf(f, "the render thread hung at \"%s\" after %lu frames; the next start replays on the game "
+                           "thread. Delete this file to try the render thread again.\n",
+                        stage_render, static_cast<unsigned long>(frames_out));
+                fclose(f);
+            }
         }
     }
 }
@@ -113,6 +128,7 @@ void render_main(void *) {
         void *arg = job_arg;
         job_fn = nullptr;
         job_running = true;
+        running_arg = arg;
         CondVar_Broadcast(&job_cv);
         LightLock_Unlock(&job_lock);
         stage_render = "job";
@@ -120,20 +136,60 @@ void render_main(void *) {
         stage_render = "idle";
         LightLock_Lock(&job_lock);
         job_running = false;
+        running_arg = nullptr;
         CondVar_Broadcast(&job_cv);
         LightLock_Unlock(&job_lock);
+    }
+}
+
+// The system suspends the application (HOME Menu, a library applet such as the software keyboard,
+// sleep) inside aptMainLoop on the game thread, and citro3d's own APT hook then waits for and clears the
+// GPU queue (suspend) and marks all its state dirty (restore): neither may run while the render thread is
+// inside citro3d. This hook is registered after citro3d's, so it runs first (libctru calls the newest
+// hook first): it lets the render thread finish its frame; nothing new is posted until aptMainLoop
+// returns (the game thread is the only poster).
+aptHookCookie apt_cookie;
+void apt_hook(APT_HookType t, void *) {
+    switch (t) {
+    case APTHOOK_ONSUSPEND:
+    case APTHOOK_ONSLEEP:
+    case APTHOOK_ONEXIT:
+        apt_suspended = true;
+        drain();
+        break;
+    case APTHOOK_ONRESTORE:
+        after_applet();   // the render thread is idle (drained at suspend)
+        apt_suspended = false;
+        break;
+    case APTHOOK_ONWAKEUP:
+        apt_suspended = false;
+        break;
+    default:
+        break;
     }
 }
 
 void start_render_thread() {
     LightLock_Init(&job_lock);
     CondVar_Init(&job_cv);
+    aptHook(&apt_cookie, apt_hook, nullptr);
     threadCreate(watchdog_main, nullptr, 8 * 1024, 0x19, -2, true);
-    // The render thread hung a real New 3DS at the first frame (2026-12-19, owner's console): off unless
-    // MOTORACER_3DS_ASYNC=1 until that is understood (the watchdog's hang.txt says where it stops).
-    if (!getenv("MOTORACER_3DS_ASYNC") || getenv("MOTORACER_3DS_SYNC")) {
-        log("3ds gfx: render thread off (MOTORACER_3DS_ASYNC=1 turns it on)\n");
+    // New 3DS: on by default. MOTORACER_3DS_SYNC=1 replays on the game thread; so does a start after the
+    // watchdog saw the render thread hang (RENDER_HANG), unless MOTORACER_3DS_ASYNC=1 forces it on.
+    // (The render thread was off for one build after a GPU hang at the first frame on a New 3DS; that hang
+    // came with the RGB565 targets, and the thread then had a race: a frame slot rewritten while its
+    // replay still ran, see d3d_c3d.cpp render().)
+    const bool force = getenv("MOTORACER_3DS_ASYNC") && *getenv("MOTORACER_3DS_ASYNC") != '0';
+    if (getenv("MOTORACER_3DS_SYNC") && *getenv("MOTORACER_3DS_SYNC") != '0') {
+        log("3ds gfx: render thread off (MOTORACER_3DS_SYNC)\n");
         return;
+    }
+    if (!force) {
+        if (FILE *f = fopen(RENDER_HANG, "r")) {
+            fclose(f);
+            log("3ds gfx: render thread off: it hung in an earlier run (%s; delete it to retry)\n", RENDER_HANG);
+            return;
+        }
     }
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
@@ -141,7 +197,7 @@ void start_render_thread() {
     // core 2, below the audio threads (0x18) and above the game thread's 0x2f
     render_thread = threadCreate(render_main, nullptr, 32 * 1024, 0x20, 2, true);
     async_on = render_thread != nullptr;
-    log("3ds gfx: render thread %s\n", async_on ? "on core 2" : "failed: replay on the game thread");
+    log("3ds gfx: render thread %s\n", async_on ? "on core 2 (MOTORACER_3DS_SYNC=1 turns it off)" : "failed: replay on the game thread");
 }
 
 uint32_t spread3(uint32_t v) { return (v & 1) | ((v & 2) << 1) | ((v & 4) << 2); }
@@ -265,6 +321,16 @@ void post(void (*fn)(void *), void *arg) {
     job_fn = fn;
     job_arg = arg;
     CondVar_Broadcast(&job_cv);
+    LightLock_Unlock(&job_lock);
+    game_wait_us += now_us() - t0;
+}
+
+void wait_job(void *arg) {
+    if (!async_on) return;
+    const uint64_t t0 = now_us();
+    STAGE("wait_job");
+    LightLock_Lock(&job_lock);
+    while ((job_fn && job_arg == arg) || (job_running && running_arg == arg)) CondVar_Wait(&job_cv, &job_lock);
     LightLock_Unlock(&job_lock);
     game_wait_us += now_us() - t0;
 }
