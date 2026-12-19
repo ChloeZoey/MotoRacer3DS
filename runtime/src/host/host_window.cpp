@@ -365,7 +365,7 @@ void send_queued_chars() {
 }
 // ---------- system keyboard (3DS) ----------
 // The 3DS has no keyboard: its software keyboard applet types for the game. On the record page (9) it
-// opens by itself once initials are wanted (after kAutoOpenMs, so the page is seen first); Y opens it
+// opens by itself once initials are wanted (after auto_open_ms(), once the page has built up); Y opens it
 // again (cancel leaves the D-pad picker above). On the startup ENTER YOUR NAME screen (15, its own
 // letter grid works with the D-pad and A) Y opens it with the current name. The text, upper-cased and
 // filtered to what the screen takes (name: A-Z, 8; initials: A-Z 0-9, 3), replaces what was there:
@@ -376,7 +376,12 @@ enum class KbdFor { None, Name, Initials };
 KbdFor kbd_request = KbdFor::None;
 bool initials_were_active = false;
 uint64_t initials_since = 0;
-constexpr uint64_t kAutoOpenMs = 700;
+// The TOP 5 page builds up for about two seconds (rows, times, the row being entered); the owner saw
+// the keyboard cover it at 0.7 s. MOTORACER_SWKBD_DELAY=<ms> (dev) overrides it.
+uint64_t auto_open_ms() {
+    static const uint64_t ms = getenv("MOTORACER_SWKBD_DELAY") ? strtoull(getenv("MOTORACER_SWKBD_DELAY"), nullptr, 10) : 2300;
+    return ms;
+}
 struct KeyStep { uint32_t vk; bool down; };
 std::deque<KeyStep> key_steps;   // the name screen's keys, one step per kKeyStepMs
 uint64_t key_step_next = 0;
@@ -387,6 +392,7 @@ uint32_t letter_scancode(char c) { return pc_scancode(static_cast<SDL_Scancode>(
 void system_keyboard_request(bool initials) {
     if (initials ? !game::initials_entry_active() : !game::name_entry_active()) return;
     kbd_request = initials ? KbdFor::Initials : KbdFor::Name;
+    if (initials) initials_since = 0;   // Y opens it at once; no automatic opening after that
 }
 
 std::string keep_chars(const std::string &in, bool digits, size_t max) {
@@ -418,7 +424,7 @@ void system_keyboard_tick() {
     if (initials && !initials_were_active) initials_since = now;
     if (!initials) initials_since = 0;
     initials_were_active = initials;
-    if (initials && initials_since && now - initials_since > kAutoOpenMs) {
+    if (initials && initials_since && now - initials_since > auto_open_ms()) {
         initials_since = 0;
         if (game::initials_count() == 0 && char_queue.empty()) kbd_request = KbdFor::Initials;
     }
