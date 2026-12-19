@@ -25,6 +25,7 @@
 | Gear up / down | **RB** / **LB** |
 | Turbo / stunts / wheelie | **A** |
 | Pause | **Start** |
+| Rear view (hold), in a race | **Y** |
 | Speedometer style (dials › digital › hidden), in a race | **Back** / **View** |
 | Menus | d-pad or left stick, **A** select, **B** back |
 

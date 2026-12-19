@@ -101,8 +101,15 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   right stick, ZL / ZR (New 3DS, digital) = trigger axes 0 / 32767.
 - Layout (`game_hooks.cpp` `k3dsJoy`, applied like the PSP's over the factory / Xbox bindings): A
   accelerate, B brake, Circle Pad / D-pad steer, R / L gear up / down, X stunts / turbo; Start pause,
-  Select speedometer. ZR / ZL press A / B in `joyGetPosEx` (`winmm_joy.cpp`, `__3DS__`) and never move
+  Select speedometer, Y (held) rear view. ZR / ZL press A / B in `joyGetPosEx` (`winmm_joy.cpp`, `__3DS__`) and never move
   the Y axis, so the Circle Pad's vertical never throttles. Player guide: docs/guides/3ds-build.md.
+- Rear view (owner report: no button for it): the game has no joystick action for it, only Tab
+  (held: key-down 0x43147b turns the player's camera to angle pi, key-up 0x4328c7 turns it back). The
+  runtime's controller mapping (`host_window.cpp`, `game::rear_view_button`) sends Tab while Y is held
+  during races, on every platform, unless the player bound Y (joystick input 3) to a game action; no
+  preset uses Y. Works on old 3DS (no ZL / ZR / C-stick needed). `MOTORACER_INPUT_LOG=1` logs
+  `controller: rear view on / off (Y -> Tab)`. Verified in Azahar (`MOTORACER_FAKE_HID=55000 +Y 15000
+  -Y` with the race autokeys): looking back at the start banner while held, the bike's back view after.
 - Touch screen: unused for now (the bottom screen is the graphics backend's: race HUD). A later option:
   taps as mouse clicks in the 640x480 menus once the backend says where the menu is drawn.
 - `MOTORACER_FAKE_HID` (dev, env.txt): a script of 3DS button presses replacing the real HID state

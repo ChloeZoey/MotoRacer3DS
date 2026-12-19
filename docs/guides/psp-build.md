@@ -36,7 +36,7 @@ there). The game is in `PSP/GAME/MOTORACER` (the EBOOT and your game files, the 
 PSP: Game › Memory Stick › **Moto Racer Recompiled**.
 
 Controls: Cross accelerate, Square brake, analog stick / D-pad steer, R / L gear up / down, Circle
-stunts / turbo, Start pause, Select speedometer. Menus: D-pad, Cross confirm, Circle back.
+stunts / turbo, Triangle (hold) rear view, Start pause, Select speedometer. Menus: D-pad, Cross confirm, Circle back.
 
 ## What the script does
 1. Installs missing packages: `cmake`, `make`, `innoextract`, `ffmpeg`, Python 3 with `venv`, `curl`

@@ -406,7 +406,7 @@ extern "C" void game_hook_band(void) {
 // speedometer stays hidden in every later race. A gamepad has no F7: Back (View on Xbox / Steam Deck)
 // sends it during races unless the player bound Back to a game action (joystick input 6).
 constexpr uint32_t SHOW_COUNTER = 0x4f0dc8, COUNTER_TYPE = 0x4f0dcc;
-constexpr int32_t kJoyBack = 6;
+constexpr int32_t kJoyBack = 6, kJoyY = 3;
 uint64_t race_hud_ms = 0;
 
 extern "C" void game_hook_counter(void) {
@@ -513,6 +513,18 @@ bool speedometer_button() {
     if (SDL_GetTicks() - race_hud_ms > 300) return false;
     for (uint32_t i = 0; i < 7; i++)
         if (static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4)) == kJoyBack) return false;
+    return true;
+}
+
+// Rear view: Tab in a race (key handler 0x431250, case 0x43147b, no other page open) turns the
+// player's camera round (angle pi at 0x5161fc + flag 0x5163dc per player); its key-up (0x4328c7)
+// turns it back, so it lasts while Tab is held. The game's joystick bindings have no such action:
+// gamepad Y (north; Triangle on the PSP) sends Tab during races unless the player bound Y (input 3)
+// to a game action. None of the presets (Xbox, PSP, 3DS) uses Y.
+bool rear_view_button() {
+    if (SDL_GetTicks() - race_hud_ms > 300) return false;
+    for (uint32_t i = 0; i < 7; i++)
+        if (static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4)) == kJoyY) return false;
     return true;
 }
 

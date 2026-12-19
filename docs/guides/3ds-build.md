@@ -62,6 +62,7 @@ versions, checksum-verified — into `build/cia-tools`.)
 | Circle Pad / D-pad | steer | move |
 | R / L | gear up / down (manual gears) | — |
 | X | stunts / turbo | — |
+| Y (hold) | rear view (look back) | — |
 | Start | pause | back |
 | Select | speedometer on / off | — |
 | HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |

@@ -251,15 +251,17 @@ void merged_key(KeySource s, uint32_t vk, uint32_t scancode, bool down, bool rep
 // ---------- controller -> keyboard for the menus ----------
 // The menus only read the keyboard/mouse. While the game is not polling the joystick itself
 // (it does in races), the D-pad / left stick act as arrow keys, A as Enter and B as Escape.
-// Start is Escape (pause) everywhere. In races Back is F7, which cycles the speedometer.
+// Start is Escape (pause) everywhere. In races Back is F7, which cycles the speedometer, and Y is
+// Tab, held: the rear view (game_hooks.cpp, rear_view_button).
 namespace {
 constexpr uint32_t VK_RETURN_ = 0x0D, VK_ESCAPE_ = 0x1B, VK_LEFT_ = 0x25, VK_UP_ = 0x26, VK_RIGHT_ = 0x27,
-                   VK_DOWN_ = 0x28, VK_F1_ = 0x70, VK_F7_ = 0x76;
+                   VK_DOWN_ = 0x28, VK_F1_ = 0x70, VK_F7_ = 0x76, VK_TAB_ = 0x09;
 uint32_t nav_scancode(uint32_t vk) {
     if (vk >= VK_F1_ && vk < VK_F1_ + 10) return 0x3B + (vk - VK_F1_);
     if (vk == VK_F1_ + 10 || vk == VK_F1_ + 11) return 0x57 + (vk - VK_F1_ - 10);   // F11, F12
     switch (vk) {
     case VK_RETURN_: return 0x1C;
+    case VK_TAB_: return 0x0F;
     case VK_ESCAPE_: return 0x01;
     case VK_LEFT_: return 0x4B;
     case VK_UP_: return 0x48;
@@ -371,6 +373,16 @@ void controller_event(const SDL_Event &e) {
         e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         if (!down || game::speedometer_button()) nav(VK_F7_, down, true);
+        return;
+    }
+    if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
+        e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) {
+        bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        if (!down || game::rear_view_button()) {
+            static const bool log_input = getenv("MOTORACER_INPUT_LOG") != nullptr;
+            if (log_input && down != nav_down[VK_TAB_]) log("controller: rear view %s (Y -> Tab)\n", down ? "on" : "off");
+            nav(VK_TAB_, down, true);
+        }
         return;
     }
     if (!settings::get().controller_menus) return;

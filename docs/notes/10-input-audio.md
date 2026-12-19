@@ -172,7 +172,7 @@ Owner played through menus (mouse + keyboard) and a race (keyboard): sound effec
   F2/F3 lower/upper screen resolution, F4 16/9 on/off, F5 change view, Shift+F5 link: track next
   bike, F6 first-person view, F7 counter type, F8 signals (turn signs) on/off, F9 map type (debug-like
   red arrow trail on the track), F11 on-screen sound menu, F12 on-screen display menu, Esc abort,
-  Tab rear view, Ctrl+V/S/A voices / sound FX / audio track, Ctrl+J/K joystick / keyboard mode,
+  Tab rear view (held; gamepad Y sends it in races, `rear_view_button`), Ctrl+V/S/A voices / sound FX / audio track, Ctrl+J/K joystick / keyboard mode,
   Ctrl+F font size. Dispatch: byte index table `0x432668` (code − 9) → jump table `0x43260c`; the
   codes are the VK minus 0x2a for F keys (F6 → `0x4320b8`, F7 → `0x432107`, F9 → `0x432169`
   toggles `0x4f0e14`, F11 → `0x4321ca`).
