@@ -32,10 +32,20 @@ namespace {
 // Colour buffers RGB565 (the game draws a 16-bit 565 back buffer: half the colour bandwidth of RGBA8,
 // the same picture); default RGBA8 + D24S8 (RGB565 + D24 only with MOTORACER_3DS_RGB565=1: a hardware GPU hang).
 bool rgba8_targets = false;
+// The screens' framebuffers (libctru gfx, double-buffered): BGR8 in linear memory by default.
+// MOTORACER_3DS_FB565=1: RGB565 (the game's own 16-bit picture; a third less for the display transfers
+// to write and the LCDs to read). MOTORACER_3DS_VRAM_FB=1: in VRAM (the transfers then never touch the
+// FCRAM the CPU works in).
+bool fb565 = false;
 uint32_t transfer_flags() {
     return GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
            GX_TRANSFER_IN_FORMAT(rgba8_targets ? GX_TRANSFER_FMT_RGBA8 : GX_TRANSFER_FMT_RGB565) |
-           GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+           GX_TRANSFER_OUT_FORMAT(fb565 ? GX_TRANSFER_FMT_RGB565 : GX_TRANSFER_FMT_RGB8) |
+           GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+}
+bool env_on(const char *k) {
+    const char *e = getenv(k);
+    return e && *e && *e != '0';
 }
 
 bool ready = false, framing = false;
@@ -337,7 +347,11 @@ uint32_t spread3(uint32_t v) { return (v & 1) | ((v & 2) << 1) | ((v & 4) << 2);
 void init() {
     if (ready) return;
     ready = true;
-    gfxInitDefault();
+    fb565 = env_on("MOTORACER_3DS_FB565");
+    const bool vram_fb = env_on("MOTORACER_3DS_VRAM_FB");
+    const GSPGPU_FramebufferFormat ff = fb565 ? GSP_RGB565_OES : GSP_BGR8_OES;
+    gfxInit(ff, ff, vram_fb);
+    log("3ds gfx: framebuffers %s in %s\n", fb565 ? "RGB565" : "BGR8", vram_fb ? "VRAM (MOTORACER_3DS_VRAM_FB)" : "linear memory");
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
     hook_queue_cb();
     tl_init();
