@@ -526,6 +526,18 @@ buttons; put back bindings that may have been changed by accident there.
   ~5, 15 and 16 HUD sprites, the gauges not at all, and during the closing slide only the gauges): the
   bottom screen shows what it draws (unchanged, same as before the fix). The trace shows it is the game's
   draw list, not the split.
+- Timer "hopping" on the bottom screen when time runs out (owner, f49304e). The remaining time blinks
+  (its digits at 356..399, 57..74 drawn every other moment, orange then red); with them gone the TIME /
+  POS element of the top-right corner splits, and POS alone (332..400, 75..94) has its centre in the
+  middle row: it became group 4 with a placement of its own, and went back to group 3 when the digits
+  came back (trace: `B4[352,75 ...]` in 313 frames of a timed-out race). Placement was already stable
+  (sticky boxes, fixed anchors); the assignment was not. Now an element lying inside a group's box from
+  earlier frames of the race stays in that group, wherever its own centre is; only elements outside every
+  known box are placed by region. Azahar, a race left to time out (`MOTORACER_3DS_SHOT_RACE` every 2nd
+  frame through the blinking): no group 4 any more, POS / the position number / TIME stay on the same
+  pixels while the digits blink from 10 to 00. The other changing elements (the lap counter and lap times
+  top left, the best-lap list growing under BEST LAP, LAST LAP / WRONG WAY / checkpoint messages in the
+  middle column, which stay on the top screen) were already inside their groups' boxes.
 - Speedometer missing in later races (owner, ee4ab59): the game hides it for its race-end sequence
   (0x412a3a: ShowCounter saved at 0x4dbe38, set 0, flag 0x504ea0) and puts it back in 0x411010; the
   race setup 0x410120 clears the flag without restoring, so leaving a race before the restore kept

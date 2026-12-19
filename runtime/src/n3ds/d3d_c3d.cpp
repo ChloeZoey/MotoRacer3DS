@@ -817,6 +817,18 @@ void hud_layout() {
         const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
         if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
             gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
+        // An element inside a group's box from earlier frames stays in that group, wherever its own centre
+        // is: when the remaining time blinks (its digits at 356..399, 57..74 drawn every other moment), the
+        // TIME / POS element splits, and POS alone (332..400, 75..94) has its centre in the middle row:
+        // it went to group 4, placed elsewhere, and back (the owner's timer "hopping" on the bottom screen).
+        if (gi >= 0 && !(sticky_used[gi] && b.x0 >= sticky[gi].x0 - 1 && b.x1 <= sticky[gi].x1 + 1 &&
+                         b.y0 >= sticky[gi].y0 - 1 && b.y1 <= sticky[gi].y1 + 1))
+            for (int k = 0; k < 6; k++)
+                if (sticky_used[k] && b.x0 >= sticky[k].x0 - 1 && b.x1 <= sticky[k].x1 + 1 && b.y0 >= sticky[k].y0 - 1 &&
+                    b.y1 <= sticky[k].y1 + 1) {
+                    gi = k;
+                    break;
+                }
         if (frozen) {   // a window is up (above): each draw by itself, only inside a group's box from before
             gi = -1;
             for (int k = 0; k < 6 && gi < 0; k++) {
