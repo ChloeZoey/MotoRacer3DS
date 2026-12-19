@@ -173,5 +173,4 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
 ### Open (platform)
 - Hardware: dspfirm.cdc requirement, HOME / sleep / power-off paths, FPSCR value, the .3dsx's memory on
   New / old 3DS, Ogg decoding cost, C-stick through ir:rst, old 3DS system-core thread.
-- No crash handler yet (`CrashReporter` is empty): libctru's `threadOnException` could log a data abort's
-  address and PC before Luma's screen.
+- Crash handler: `threadOnException` on the game thread (n3ds.cpp) logs "CPU exception" + the runtime's FATAL state; untested (needs a deliberate fault), and Luma3DS only passes exceptions on when no debugger is attached.

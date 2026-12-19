@@ -102,8 +102,32 @@ public:
     bool make_inaccessible(void *, uint64_t) override { return true; }
 };
 
+// CPU exceptions (data / prefetch abort, undefined instruction, VFP) on the game thread: the runtime's
+// fault handler (FATAL + state in the log) on a stack of its own, before Luma3DS's exception screen.
+// Needs the kernel to deliver them to the process (Luma: on unless a debugger is attached).
+void (*fault_handler)(const Fault &) = nullptr;
+alignas(8) uint8_t exc_stack[32 * 1024];
+ERRF_ExceptionData exc_data;
+
+void on_exception(ERRF_ExceptionInfo *info, CpuRegisters *regs) {
+    Fault f{};
+    switch (info->type) {
+    case ERRF_EXCEPTION_DATA_ABORT: f.kind = Fault::MemoryAccess; f.address = info->far; break;
+    default: f.kind = Fault::Other; break;
+    }
+    f.code = info->type;
+    rt::log("CPU exception %d at pc %08lx (far %08lx, fsr %08lx, lr %08lx, sp %08lx)\n", info->type,
+            static_cast<unsigned long>(regs->pc), static_cast<unsigned long>(info->far),
+            static_cast<unsigned long>(info->fsr), static_cast<unsigned long>(regs->lr),
+            static_cast<unsigned long>(regs->sp));
+    if (fault_handler) fault_handler(f);
+    fflush(nullptr);
+    svcExitProcess();
+}
+
 void game_thread(void *arg) {
     void (*fn)() = reinterpret_cast<void (*)()>(arg);
+    if (fault_handler) threadOnException(on_exception, exc_stack + sizeof exc_stack, WRITE_DATA_TO_HANDLER_STACK);
     const uint32_t before = n3ds::fpscr();
     n3ds::fpscr_set_game();
     s32 prio = 0;
@@ -153,7 +177,7 @@ public:
 
 class CtrCrashReporter final : public CrashReporter {
 public:
-    void install(void (*)(const Fault &)) override {}
+    void install(void (*on_fault)(const Fault &)) override { fault_handler = on_fault; }
     void write_backtrace(FILE *) override {}
 };
 
