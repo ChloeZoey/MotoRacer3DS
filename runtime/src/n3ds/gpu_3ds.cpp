@@ -106,7 +106,8 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
         g::draw_quad(ox, oy, ox + dw, oy + dh, ~0u, ~0u, ~0u, ~0u, &frame_tex, 0.f, 1.f, dw / 512.f, 1.f - dh / 256.f,
                      -2.f * px / g::TOP_W);   // t = 1: first row
     }
-    g::draw_on(g::BOTTOM, true, 0x000000FF);
+    if (!g::bottom_skip_black()) g::draw_on(g::BOTTOM, true, 0x000000FF);   // black, unless it shows black already
+    g::note_bottom(true);
     g::frame_end();
     g::arena_flip(ticket);
     g::rstats.frames++;

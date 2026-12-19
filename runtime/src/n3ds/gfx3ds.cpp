@@ -779,22 +779,26 @@ uint32_t state_epoch_v = 1;
 void state_dirty() { state_epoch_v++; }
 
 void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c_tr, uint32_t c_bl, uint32_t c_br,
-               C3D_Tex *tex, float u0, float v0, float u1, float v1, float shift) {
+               C3D_Tex *tex, float u0, float v0, float u1, float v1, float shift, bool far_depth) {
     constexpr size_t QB = 4 * sizeof(dx::gpu::TLVertex) + 16;
     if (quad_used + QB > QUAD_BYTES) return;
     auto *v = reinterpret_cast<dx::gpu::TLVertex *>(quad_mem[quad_cur] + quad_used);
     auto *idx = reinterpret_cast<uint16_t *>(quad_mem[quad_cur] + quad_used + 4 * sizeof(dx::gpu::TLVertex));
     quad_used += QB;
-    v[0] = {x0, y0, 0.f, 1.f, c_tl, 0, u0, v0};
-    v[1] = {x1, y0, 0.f, 1.f, c_tr, 0, u1, v0};
-    v[2] = {x0, y1, 0.f, 1.f, c_bl, 0, u0, v1};
-    v[3] = {x1, y1, 0.f, 1.f, c_br, 0, u1, v1};
+    const float z = far_depth ? 1.f : 0.f;
+    v[0] = {x0, y0, z, 1.f, c_tl, 0, u0, v0};
+    v[1] = {x1, y0, z, 1.f, c_tr, 0, u1, v0};
+    v[2] = {x0, y1, z, 1.f, c_bl, 0, u0, v1};
+    v[3] = {x1, y1, z, 1.f, c_br, 0, u1, v1};
     const uint16_t q[6] = {0, 1, 2, 2, 1, 3};
     memcpy(idx, q, sizeof q);
     C3D_BufInfo *bi = C3D_GetBufInfo();
     BufInfo_Init(bi);
     BufInfo_Add(bi, v, sizeof(dx::gpu::TLVertex), 4, 0x2C10);
-    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    // far_depth: the quad also writes the far depth everywhere (a screen background that replaces the
+    // target's memory-fill clear)
+    if (far_depth) C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_ALL);
+    else C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     C3D_CullFace(GPU_CULL_NONE);
@@ -849,7 +853,21 @@ void set_stereo(bool on) {
     gfxSet3D(on);
 }
 
+namespace {
+bool bottom_black = false;   // the bottom screen shows a black picture (no transfer needed for another)
+}
+bool bottom_skip_black() {
+    static const bool on = !(getenv("MOTORACER_3DS_BOTTOM_SKIP") && *getenv("MOTORACER_3DS_BOTTOM_SKIP") == '0');
+    return on && bottom_black;
+}
+void note_bottom(bool black) { bottom_black = black; }
+bool bottom_fill() {
+    static const bool on = getenv("MOTORACER_3DS_BOTTOM_FILL") && *getenv("MOTORACER_3DS_BOTTOM_FILL") != '0';
+    return on;
+}
+
 void after_applet() {
+    bottom_black = false;   // an applet drew on the screens: show ours again
     // citro3d's own APT hook restores its GPU state; drop this file's shortcuts to it as well (the next
     // frame resends every uniform and the 3D mode)
     cur_map_set = cur_eye_set = cur_texm_set = cur_eyc_set = false;

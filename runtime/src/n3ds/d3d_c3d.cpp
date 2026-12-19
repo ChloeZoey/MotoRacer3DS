@@ -830,19 +830,21 @@ void dump_cmds(bool race) {
     }
 }
 
-void bottom_background(bool race) {
-    g::set_screen_map(g::BOTTOM, 1.f, 0.f, 0.f, false);
-    if (race) {
-        const uint32_t t = 0xFF203048u, b = 0xFF080C14u;   // dark blue-grey gradient (ARGB)
-        g::draw_quad(0, 0, g::BOT_W, g::BOT_H, t, t, b, b);
-    }
-}
-
-// The bottom screen of a presented frame: black, or the race HUD on its background.
+// The bottom screen of a presented frame: race: the HUD's background (it covers the screen and writes the
+// far depth, so no memory fill is needed first unless MOTORACER_3DS_BOTTOM_FILL=1) and the HUD elements;
+// otherwise black, drawn only when the screen does not show black already.
 void bottom_screen(const Frame &f) {
-    g::draw_on(g::BOTTOM, true, 0x000000FF);
-    bottom_background(f.race);
-    if (f.race) replay(f, g::BOTTOM, Pass::Bottom, 0.f);
+    if (!f.race) {
+        if (!g::bottom_skip_black()) g::draw_on(g::BOTTOM, true, 0x000000FF);
+        g::note_bottom(true);
+        return;
+    }
+    g::draw_on(g::BOTTOM, g::bottom_fill(), 0x000000FF);
+    g::set_screen_map(g::BOTTOM, 1.f, 0.f, 0.f, false);
+    const uint32_t t = 0xFF203048u, b = 0xFF080C14u;   // dark blue-grey gradient (ARGB)
+    g::draw_quad(0, 0, g::BOT_W, g::BOT_H, t, t, b, b, nullptr, 0, 0, 1, 1, 0.f, true);
+    replay(f, g::BOTTOM, Pass::Bottom, 0.f);
+    g::note_bottom(false);
 }
 
 // Replays a recorded frame (render thread, or the game thread when synchronous). present: show it (race:

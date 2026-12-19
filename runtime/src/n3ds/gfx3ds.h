@@ -91,7 +91,8 @@ void state_dirty();                                // forget cached GPU state (o
 // are in a small arena of the executing frame, not the recording arena).
 void draw_quad(float x0, float y0, float x1, float y1, uint32_t argb_tl, uint32_t argb_tr, uint32_t argb_bl,
                uint32_t argb_br, C3D_Tex *tex = nullptr, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1,
-               float shift = 0.f);   // shift: constant clip offset in screen x (stereo depth of a flat picture)
+               float shift = 0.f,    // shift: constant clip offset in screen x (stereo depth of a flat picture)
+               bool far_depth = false);   // also write the far depth (a background replacing a clear)
 
 // Stereo settings (env overrides, docs/notes/30-3ds-port.md): total separation in pixels at infinity at
 // full slider; the screen plane's sz and the depth curve in races and elsewhere; the depth of flat
@@ -104,6 +105,14 @@ float stereo_flat_depth();
 // Stereo: the 3D slider (0..1) read once per presented frame.
 float slider();
 void set_stereo(bool on);                           // top screen 3D mode for the next frames
+// The bottom screen when it only shows black (menus): bottom_skip_black() = it shows a black picture
+// already (no clear / transfer needed; MOTORACER_3DS_BOTTOM_SKIP=0 draws it every frame); note_bottom()
+// after a presented frame drew it (black or not). Applets reset it.
+bool bottom_skip_black();
+void note_bottom(bool black);
+// Race frames: the bottom's gradient background writes colour and far depth instead of a memory fill
+// first; MOTORACER_3DS_BOTTOM_FILL=1 fills it as well (A/B).
+bool bottom_fill();
 // After a system applet (software keyboard) ran between frames: forget cached GPU / display state.
 void after_applet();
 
