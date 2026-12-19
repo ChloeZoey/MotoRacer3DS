@@ -79,9 +79,29 @@ static int32_t mips_round_w(float f, int mode) {
 }
 #endif
 
+#if defined(__arm__) && defined(__VFP_FP__) && !defined(__SOFTFP__) && defined(RECOMP_FPU_FLOAT)
+/* ARM VFP (3DS): vcvtr rounds per the FPSCR, which the game thread keeps at round to nearest (even),
+ * the x87 default; truncation is the plain conversion. newlib's nearbyintf / rintf is software. */
+static inline int32_t arm_round_nearest_w(float f) {
+    float t;
+    __asm__("vcvtr.s32.f32 %0, %1" : "=t"(t) : "t"(f));
+    int32_t r;
+    memcpy(&r, &t, 4);
+    return r;
+}
+#endif
+
 int32_t F_TO_I32(fpu_t v) {
 #if defined(__mips__) && defined(RECOMP_FPU_FLOAT)
     if (v > -2147483520.0f && v < 2147483520.0f) return mips_round_w(v, (F.cw >> 10) & 3);
+#endif
+#if defined(__arm__) && defined(__VFP_FP__) && !defined(__SOFTFP__) && defined(RECOMP_FPU_FLOAT)
+    /* floats this close to 2^31 are integers already: in range before rounding = in range after */
+    if (v >= -2147483648.0f && v < 2147483648.0f) {
+        const uint32_t mode = (F.cw >> 10) & 3;
+        if (mode == 0) return arm_round_nearest_w(v);
+        if (mode == 3) return (int32_t)v;
+    }
 #endif
     fpu_t r = F_ROUND(v);
     if (!(r >= (fpu_t)-2147483648.0 && r < (fpu_t)2147483648.0)) { F.sw |= 1; return INT32_MIN; }

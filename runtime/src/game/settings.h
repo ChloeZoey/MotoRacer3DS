@@ -72,8 +72,8 @@ struct Settings {
 #endif
     bool controller_menus = true;
     // AI level of detail: far opponents update less often (game_hooks.cpp); changes the far bikes'
-    // simulation slightly, so on only where the CPU needs it
-#ifdef __PSP__
+    // simulation slightly, so on only where the CPU needs it (PSP, 3DS: only bikes beyond drawing range)
+#if defined(__PSP__) || defined(__3DS__)
     bool ai_lod = true;
 #else
     bool ai_lod = false;

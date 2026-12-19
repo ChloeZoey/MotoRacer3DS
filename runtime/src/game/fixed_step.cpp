@@ -218,6 +218,7 @@ struct Interp {
     std::vector<uint32_t> prev, curr;
     std::vector<uint32_t> group;           // per dword: its bike (0..) or 1000 + camera
     bool have_prev = false;
+    uint32_t layout_bikes = ~0u;          // the bike count the layout was built for
     std::vector<uint32_t> written;         // indices blended for this draw (restored after it)
     double step_time = 0;
 } ip;
@@ -244,14 +245,22 @@ void interp_layout(std::vector<uint32_t> &addr, std::vector<uint8_t> &kind, std:
 }
 
 void interp_capture(double now) {   // at a logic frame's draw: the state this step produced
-    std::vector<uint32_t> addr, group;
-    std::vector<uint8_t> kind;
-    interp_layout(addr, kind, group);
-    ip.have_prev = addr == ip.addr;   // a new race / another bike count: no previous step to blend from
+    // the layout depends on the bike count only: built again when that changes (a new race with
+    // another field; the same count keeps the previous step, as comparing the lists did)
+    const uint32_t n = std::min<uint32_t>(RD32(BIKE_COUNT), 40);
+    if (n != ip.layout_bikes || ip.addr.empty()) {
+        std::vector<uint32_t> addr, group;
+        std::vector<uint8_t> kind;
+        interp_layout(addr, kind, group);
+        ip.have_prev = addr == ip.addr;   // a new race / another bike count: no previous step to blend from
+        ip.addr = std::move(addr), ip.kind = std::move(kind), ip.group = std::move(group);
+        ip.layout_bikes = n;
+    } else {
+        ip.have_prev = true;
+    }
     ip.prev.swap(ip.curr);
-    ip.curr.resize(addr.size());
-    for (size_t k = 0; k < addr.size(); k++) ip.curr[k] = RD32(addr[k]);
-    ip.addr = std::move(addr), ip.kind = std::move(kind), ip.group = std::move(group);
+    ip.curr.resize(ip.addr.size());
+    for (size_t k = 0; k < ip.addr.size(); k++) ip.curr[k] = RD32(ip.addr[k]);
     ip.step_time = now;
 }
 
@@ -261,8 +270,10 @@ void interp_apply(double alpha) {
     alpha = std::max(0.0, alpha);
     auto f = [](uint32_t u) { float x; memcpy(&x, &u, 4); return static_cast<double>(x); };
     // a bike or camera that jumped this step (respawn, warp, camera cut) is shown as it is
-    auto jumped = [&](uint32_t addr0, double limit) {
-        const auto it = std::find(ip.addr.begin(), ip.addr.end(), addr0);
+    // from the group's first dword: its position field lies inside the group (a search of the whole
+    // list per group was ~1,600 bikes x fields compares per draw)
+    auto jumped = [&](size_t from, uint32_t addr0, double limit) {
+        const auto it = std::find(ip.addr.begin() + static_cast<std::ptrdiff_t>(from), ip.addr.end(), addr0);
         if (it == ip.addr.end()) return false;
         const size_t i = static_cast<size_t>(it - ip.addr.begin());
         double d2 = 0;
@@ -274,8 +285,8 @@ void interp_apply(double alpha) {
     for (size_t k = 0; k < ip.addr.size(); k++) {
         if (ip.group[k] != last_group) {
             last_group = ip.group[k];
-            skip = last_group < 1000 ? jumped(BIKES + last_group * BIKE_SIZE + 0x30, 1500)
-                                     : jumped(CAMERAS + (last_group - 1000) * CAMERA_SIZE + CAMERA_POS, 3000);
+            skip = last_group < 1000 ? jumped(k, BIKES + last_group * BIKE_SIZE + 0x30, 1500)
+                                     : jumped(k, CAMERAS + (last_group - 1000) * CAMERA_SIZE + CAMERA_POS, 3000);
         }
         const uint32_t p = ip.prev[k], c = ip.curr[k], a = ip.addr[k];
         if (skip || p == c || RD32(a) != c) continue;
