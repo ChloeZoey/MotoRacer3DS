@@ -113,8 +113,10 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
 - Typed text (owner report: the record entry after a race had no proper way to type letters): the 3DS
   software keyboard applet (libctru swkbd, `n3ds::text_input` in `sdl_3ds.cpp`; the logic in
   `host_window.cpp`, "system keyboard"). Two screens take typed text:
-  - record page 9 (TOP 5 after a solo race, `game::initials_entry_active`): opens by itself 0.7 s after
-    the page starts wanting initials (none typed yet); Y opens it again; cancel leaves the D-pad picker
+  - record page 9 (TOP 5 after a solo race, `game::initials_entry_active`): opens by itself 2.3 s after
+    the page starts wanting initials (none typed yet; was 0.7 s, which covered the TOP 5 page before it
+    had finished showing — owner, hardware; `MOTORACER_SWKBD_DELAY=<ms>` dev override); Y opens it at
+    once (and it then no longer opens by itself); cancel leaves the D-pad picker
     (up / down letter, right / A keep, left / B delete, Start confirm). Up to 3, A-Z 0-9, sent as
     WM_CHAR (Backspaces for any already typed, the letters, Enter), 60 ms apart;
   - startup ENTER YOUR NAME, page 15 (per frame `0x487bb0`): the game's own letter grid works with the
@@ -232,6 +234,21 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   (the rotated framebuffers make the game's bottom / right edges the GPU's left / top ones, which a
   top-left rule includes: every HUD glyph drew one row / column more from the next atlas region — the
   dotted lines and marks around the HUD text, in Azahar and on hardware). Textures keep the +1/16 texel nudge.
+- Sprite texels (`snap_sprite_texels`, 2026-12-19): many of the game's 2D sprites map texels as
+  u = texel / (width - 1) (128-texel atlases at /127): the sample drifts 1/127 texel a pixel and starts up
+  to 0.9 into the first texel, so the 1/16-pixel shift plus the nudge crossed into the next texel: the
+  REPLAY prompt's YES / NO had a column of the atlas neighbour at their right ends and glyphs shifted a
+  column (N drawn as "\|"); the best-lap bars (8-pixel tiles of a /127 texture) showed a black column of
+  the name text in every tile (the owner's "black slits" in the names). Screen-space (rhw 1, sz 0 /
+  1/65536) point-sampled quads with about one texel per pixel get texel-edge coordinates for the texels
+  Direct3D samples at the pixel centres (vertices rewritten in the arena at record time; a quad's second
+  triangle, also in a later draw, may see the first one's rewritten vertices: values within a texel are
+  taken as the same). Every scale then samples inside the right texel.
+- Screen positions are snapped to 1/16 pixel in the vertex shader: vertices the game computes per
+  polygon (clipped edges, single-precision x87) a few 1/1000 pixel apart then meet. Aimed at the
+  owner's thin lines between distant geometry (seen sometimes, hardware); unconfirmed — if they stay,
+  next suspects are T-junctions in the meshes (compare the desktop build) and the black clear showing
+  through (clear to the horizon colour).
 - Scissor = the whole target on every `draw_on`: stereo overscan / eye shifts put vertices past the left /
   right edges, and the PICA clips x / y only by a guard band; without the scissor, outside pixels are not
   guaranteed to be dropped and may land in the next VRAM buffer (hypothesis for the hardware-only 3D
@@ -324,13 +341,30 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   Elements in the middle column (GET READY, countdown, lap / wrong-way messages) and any larger than half
   the screen stay on the top screen; the corner groups (lap + time, best lap, time / position, gauges)
   go to the bottom screen, each region's box sticky over a race (no jumping as elements appear), over a
-  blue-grey gradient. Scales 2x or 1x only, with the game's point sampling (1.5x bilinear was blurry and
-  pulled in atlas neighbours), on whole pixels, 4 px from the edges, anchored by each group's box. The
-  gauges (placed first) take 2x whenever they fit; a 1:1 group that would overlap something placed
-  before slides towards the middle row (the transient start list at the bottom left). Speed Bay layout:
-  lap / lap time 1x top left, best lap + TIME / POS 1x top right, gauges 2x bottom right; the middle-left
-  stays free for a later map / rear view.
-  `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes.
+  blue-grey gradient. One fixed scale per group for the whole race (2026-12-19; before, the scale was
+  chosen per frame from what fitted, and the top-right group took 2x for the first frames until the
+  TIME / POS lines appeared — the owner's "very big at the start"): the gauges `MOTORACER_3DS_GAUGES`
+  (default 1.5; 1 or 2), everything else 1:1, the game's point sampling, on whole pixels, 4 px from the
+  edges; left groups anchored by the band's left edge, right ones by their box's right edge, rows by
+  top / bottom / centre. At 1.5x game pixels alternate 2 and 1 screen pixels; with the texel rewrite
+  above every sample stays in its own texel, and the result reads cleanly (2x took 190x136 of the
+  screen: "a bit too big"). A group that would overlap one placed before (the gauges first) slides
+  towards the middle row (the transient start list at the bottom left). Speed Bay: lap / lap time top
+  left, best lap (+ the best-lap list after a lap) and TIME / POS top right, gauges bottom right; the
+  middle-left stays free for a later map / rear view. The big dial's right side is cut at the band's
+  edge by the game itself (400-wide mode), as before.
+  `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes (`MOTORACER_3DS_DUMP_VERTS=2`:
+  the HUD draws' vertices only).
+- Exact screenshots (dev): `MOTORACER_3DS_SHOT=<ms ...>` (since start) and `MOTORACER_3DS_SHOT_RACE=<race
+  frame ...>` (the same race moments whatever the emulator's speed) write the three targets as the GPU
+  finished the previous frame to `sdmc:/3ds/MotoRacer/shot_<ms | 1000000 + frame>_<topl|topr|bot>.raw`
+  (CPU reads of VRAM at frame begin); `scripts/3ds/shot2png.py` makes PNGs as the screens show them.
+  Azahar's window is scaled by a non-integer factor: no use for pixel-level checks. The run that reaches
+  the REPLAY prompt and the TOP 5 page: the race autokeys + ` 40000 -UP`, `MOTORACER_WARP=12
+  MOTORACER_LAPS=1`; the prompt comes ~2550 race frames in (after the finish camera and the credits),
+  answered by itself after a few seconds, then RESTART / QUIT RACE (`DOWN ENTER` -> TOP 5). Restore the
+  staged `game/data/bestscor.dat` from the GOG copy first, or earlier test records change what TOP 5
+  shows.
 - HUD draws are drawn at screen depth in both eyes.
 
 ### Stereo 3D (reworked 2026-12-19 after the owner's first hardware run)
