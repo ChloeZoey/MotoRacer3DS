@@ -300,6 +300,7 @@ void game_hook_counter_race_end(void);
 void game_hook_lean(void);
 void game_hook_options_init(void);
 int game_hook_options_hide_row(void);
+int game_hook_options_controller_value(void);
 void game_hook_options_rows_done(void);
 void game_hook_button_unpacked(void);
 void game_hook_options_button_nav(void);

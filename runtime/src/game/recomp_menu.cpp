@@ -248,13 +248,26 @@ extern "C" int game_hook_options_action(void) {
 // Their code is skipped (no label, no value), and each still registers an empty item off the page so
 // the game's item numbers (its dispatch and nav masks) stay the same; the up / down links then step
 // over them (game_hook_options_rows_done). The rows below keep their places (a blank line each).
+// CONTROLLER (item 1, KEYBOARD / JOYPAD / JOYSTICK; owner: the 3DS only has its own controls) shows
+// "3DS" as plain text instead (game_hook_options_controller_value): the 3DS is always JOYSTICK (forced
+// at load and per frame, game_hooks.cpp); its item is a placeholder too, and the config button (item
+// 2, the controls page) on the same row takes its links.
 // The Recomp page hides its desktop-only rows on the 3DS (make_rows).
 #ifdef __3DS__
 namespace {
-constexpr uint32_t HIDDEN_ROWS[] = {5, 9, 10};
+constexpr uint32_t CONTROLLER_ITEM = 1, CONFIG_ITEM = 2;
+constexpr uint32_t HIDDEN_ROWS[] = {CONTROLLER_ITEM, 5, 9, 10};
 bool hidden_item(uint32_t i) {
     for (uint32_t h : HIDDEN_ROWS) if (h == i) return true;
     return false;
+}
+// An off-page item without text (keeps the game's item numbers).
+void add_placeholder(uint32_t menu) {
+    const uint32_t empty = put_string(60, "");
+    const uint32_t pt = text_mem + 61 * SLOT;
+    WR32(pt, 2000);   // off the page: no mouse hit
+    WR32(pt + 4, 2000);
+    guest_call_thiscall(ADD_ITEM, menu, {pt, empty, font(), 0xffffffffu, 0, 0xffffffffu, 0});
 }
 }  // namespace
 
@@ -264,11 +277,22 @@ extern "C" int game_hook_options_hide_row(void) {
     const uint32_t menu = RD32(MENU);
     const uint32_t first = RD32(menu + 0x40), n = first == 5 ? 1 : 2;   // D3D, or SCREEN MODE + 16/9 MODE
     uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
-    const uint32_t empty = put_string(60, "");
-    const uint32_t pt = text_mem + 61 * SLOT;
-    WR32(pt, 2000);   // off the page: no mouse hit
-    WR32(pt + 4, 2000);
-    for (uint32_t i = 0; i < n; i++) guest_call_thiscall(ADD_ITEM, menu, {pt, empty, font(), 0xffffffffu, 0, 0xffffffffu, 0});
+    for (uint32_t i = 0; i < n; i++) add_placeholder(menu);
+    R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
+    R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
+    return 1;
+}
+
+// 0x4433eb: the CONTROLLER row's label is drawn (normal colour: the cursor is never on item 1); its
+// value item (at 300, 120) is next.
+extern "C" int game_hook_options_controller_value(void) {
+    if (page_open) return 0;
+    if (!text_mem) text_mem = heap_alloc(SLOT * 64, true);
+    const uint32_t menu = RD32(MENU);
+    uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
+    set_color(COLOR_NORMAL);
+    guest_call_thiscall(DRAW_TEXT, font(), {put_string(62, "3DS"), 300, 120, 0, 0, 0, 0, 0});
+    add_placeholder(menu);
     R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
     R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
     return 1;
@@ -278,20 +302,29 @@ extern "C" void game_hook_options_rows_done(void) {
     if (page_open) return;
     const uint32_t menu = RD32(MENU), count = RD32(menu + 0x40);
     if (count < 12) return;
+    auto at = [menu](uint32_t i) { return menu + 0x84 + 0x58 * i; };
+    // the config button takes the hidden CONTROLLER value's place: its up / down (the game's value item
+    // has DIFFICULTY up, DETAIL LEVELS down; item 1 is the placeholder now, without links), links to it
+    WR32(at(CONFIG_ITEM), 0u << 24 | 3u << 16 | 0xffffu);
     for (uint32_t i = 0; i < count && i < 32; i++) {
-        const uint32_t at = menu + 0x84 + 0x58 * i;
-        uint32_t mask = RD32(at);
+        uint32_t mask = RD32(at(i));
         if (hidden_item(i)) continue;
-        uint32_t up = mask >> 24, down = (mask >> 16) & 0xff;
+        uint32_t up = mask >> 24, down = (mask >> 16) & 0xff, right = (mask >> 8) & 0xff, left = mask & 0xff;
+        if (up == CONTROLLER_ITEM) up = CONFIG_ITEM;
+        if (down == CONTROLLER_ITEM) down = CONFIG_ITEM;
         while (up != 0xff && hidden_item(up)) up = up ? up - 1 : 0xff;
         while (down != 0xff && hidden_item(down)) down = down + 1 < count ? down + 1 : 0xff;
-        WR32(at, up << 24 | down << 16 | (mask & 0xffffu));
+        if (hidden_item(right)) right = 0xff;
+        if (hidden_item(left)) left = 0xff;
+        WR32(at(i), up << 24 | down << 16 | right << 8 | left);
     }
     const uint32_t cur = RD32(menu + MENU_CURSOR);   // (never left on a hidden row)
-    if (cur < count && hidden_item(cur)) WR32(menu + MENU_CURSOR, cur + 1 < count && !hidden_item(cur + 1) ? cur + 1 : 11);
+    if (cur == CONTROLLER_ITEM) WR32(menu + MENU_CURSOR, CONFIG_ITEM);
+    else if (cur < count && hidden_item(cur)) WR32(menu + MENU_CURSOR, cur + 1 < count && !hidden_item(cur + 1) ? cur + 1 : 11);
 }
 #else
 extern "C" int game_hook_options_hide_row(void) { return 0; }
+extern "C" int game_hook_options_controller_value(void) { return 0; }
 extern "C" void game_hook_options_rows_done(void) {}
 #endif
 

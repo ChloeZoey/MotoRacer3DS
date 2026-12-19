@@ -312,6 +312,9 @@ GAME_JUMP_HOOKS = {
     # 10: the 3DS mode is the top screen's) -> the WAVE OUTPUT row
     0x443642: ("game_hook_options_hide_row", 0x44377C),
     0x443A9B: ("game_hook_options_hide_row", 0x443CEA),
+    # 3DS: the CONTROLLER value (item 1, KEYBOARD / JOYPAD / JOYSTICK, cycled by Enter) -> "3DS" as plain
+    # text and an off-page placeholder item; the config button (item 2) keeps its place
+    0x4433EB: ("game_hook_options_controller_value", 0x443497),
     # Controller settings rows 0x445380, joystick column (eax = the action's binding): the runtime
     # writes "<action> RT" / "<action> Cross" ... into the row text [esp+0x58] and continues at its
     # draw; 0 = the game's "Button %d" / arrow icons (game_hooks.cpp)
