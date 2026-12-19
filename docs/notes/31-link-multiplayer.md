@@ -174,6 +174,14 @@ CMake `MOTORACER_LINK`: on by default for the 3DS, off elsewhere (`-DMOTORACER_L
   hosting, lobby. Y with `MOTORACER_SWKBD_TEXT`: "3DS here" in the host's row; D-pad moves the
   highlight over the rows and the mode bar. Joining needs a second console (or two Azahars in a room).
 
+## Handheld fixes (2026-12-19)
+- The connection page put the game in its windowed mode after `DirectPlayCreate` for any provider but
+  IPX, and the session pages while waiting for DirectPlay; saved to CONFIG.BPT, every later 3DS start was
+  a small letterboxed race with menus shifted down. The handhelds keep fullscreen (docs/notes/30-3ds-port.md,
+  "The game's windowed mode").
+- The session worker thread is joined at exit (it faulted on its freed stack after the game quit: the
+  owner's crash dump); the UDS atexit handler stops it before `udsExit`.
+
 ## What remains
 1. **UDS on hardware / two emulators.** Unverified: joining over UDS, UDS timing, how long a
    udsScanBeacons call blocks, and behaviour on sleep / HOME (UDS drops the network on sleep; the

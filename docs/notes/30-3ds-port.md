@@ -228,6 +228,18 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   writes are committed as they happen, so a flush is enough (no close / reopen).
   `MOTORACER_LOG_SYNC=1`: every line.
 
+### Exit (2026-12-19)
+- Owner: a crash on exiting the game (Luma3DS dump): data abort on core 2 in `pthread_mutex_lock` from
+  the net session worker (`session.cpp` worker_main), FAR = its SP - 8 (a write fault: the stack's page
+  was gone). libctru frees the heap at exit and returns to the Homebrew Launcher; detached threads still
+  running fault on their heap stacks. Mapped with the 30161aa build's ELF.
+- Now every thread the runtime starts is joinable and stopped from an atexit handler: the net worker
+  (`net::stop_worker`, also called by the UDS handler before `udsExit`), the profiler's sampler, the
+  hang watchdog and the render thread (drained, stopped, joined; then citro3d and gfx shut down).
+  Azahar: Exit from the main menu, also after the Play Link session page had started the worker:
+  `guest exited with code 0`, back to the game list, no fault. The original fault is hardware timing
+  (the worker waking after the heap was freed), so only a console run confirms it.
+
 ### Open (platform)
 - Hardware: dspfirm.cdc requirement, HOME / sleep / power-off paths, FPSCR value, the .3dsx's memory on
   New / old 3DS, Ogg decoding cost, C-stick through ir:rst, old 3DS system-core thread.
@@ -318,6 +330,15 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   `sdmc:/3ds/MotoRacer/render_thread_hang.txt` (and hang.txt as before); later starts then replay on the
   game thread and log "render thread off: it hung in an earlier run" until the file is deleted.
   `MOTORACER_3DS_SYNC=1` forces sync; `MOTORACER_3DS_ASYNC=1` forces the thread on (ignores the file).
+- Waits (2026-12-19, after two hardware hang.txt reports: "game thread at `post: waiting for the render
+  thread`, render thread at `idle`, async 1", and "game thread at `frame_end: done`, render thread idle"):
+  every condition-variable wait of the render thread / post / wait_job / drain is a 20 ms timed wait in a
+  loop, so a lost wakeup costs a slice instead of a hang; the render thread counts the jobs it found only
+  after a timeout ("lost wakeups N" in the GPU stats line and in hang.txt). The game thread's stage is
+  now set after each wait returns (`game code (after post)`, `(after wait_job)`, `(after a synchronous
+  frame)`): the first report's stage stayed "post: waiting" after post() had returned, so the game
+  thread may have been anywhere in game code (unproven which). hang.txt adds whether a job is queued /
+  running. A hang outside the graphics code still writes hang.txt, now with an honest stage.
 - Caches (hardware only; the emulator has none): every CPU-written GPU input is flushed
   (`GSPGPU_FlushDataCache`): converted textures, upload / menu textures, the frame's arena at hand-over,
   the quad arena at frame end; the `sync_to_cpu` readback is flushed before and invalidated after its
@@ -361,6 +382,48 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   `frame_begin` only when none passed since the last present (C3D_FRAME_SYNCDRAW always waited,
   which quantised 25 fps to 20).
 
+### The game's windowed mode (fixed 2026-12-19): letterbox and menus shifted down
+- Owner, New 3DS: races "in a small letterbox in the middle of the screen, with odd rendering on the
+  sides", menus that "scoot down" after a transition (buttons cut off); fine in Azahar at first, and still
+  there with every GPU option off. Cause (proven from the owner's logs and reproduced in Azahar): the
+  game's own windowed mode (option FullScreen 0 at 0x4dbff0, `SetCooperativeLevel` flags 8 instead of
+  0x11). It renders into a "window" of the reported 640x480 desktop under its caption (the menus' shift)
+  and limits the race mode to what fits (320x240: a 320x180 band, `render target 320x180 -> 320x180 at
+  40,30` instead of `400x240 at 0,0`).
+- How the game got there: the Play Link connection page switches to windowed right after
+  `DirectPlayCreate` for every provider but IPX (0x486dc7: `strstr(name, "IPX")` = 0 -> FullScreen 0,
+  display re-init; TCP/IP, modem and serial show Windows dialogs), and the session pages do the same
+  while they wait for DirectPlay (0x442ef3 / 0x44a273). The option is saved to CONFIG.BPT on exit, so
+  every later start was windowed too (owner's motoracer.log.1: flags 11 until `DirectPlayCreate (Local
+  wireless)`, then flags 8; the next start windowed from its first init).
+- Fix (3DS and PSP, `game_hooks.cpp`): after the options load (0x42b15a) a FullScreen 0 is put back to
+  1 (`display: the game's windowed mode ... -> fullscreen`, once on the first start of a console that
+  has the bad CONFIG.BPT); the provider test (0x486dc3) counts ours as IPX; the session pages' wait
+  skips the switch. Azahar: Play Link -> Local wireless -> sessions -> back stays at flags 11, menus and
+  the race at 400x240. `MOTORACER_ALLOW_WINDOWED=1` (dev) lets the switch through to reproduce it.
+- The owner's speedometer flashing between the screens at the start was the same mode: reproduced in
+  Azahar only in it (old build, Play Link visited first; race frames 187-238 alternate), never at
+  400x240 (Speed Bay, race frames 1-200 every 3rd). See the HUD notes below for the layout hardening.
+
+### Options hidden on the 3DS (2026-12-19)
+Owner: hide graphical options the user should not touch on this hardware. Removed (not greyed out):
+- Game Options page: **D3D** (item 5; OFF is the game's software renderer, never meant for this
+  backend), **SCREEN MODE** (item 9) and **16/9 MODE** (item 10; the 3DS mode is the top screen's
+  400x240 band, chosen by the runtime). `game_hook_options_hide_row` (jump hooks at 0x443642 and
+  0x443a9b) skips their code and registers invisible placeholder items (off screen, no text) so the
+  item numbers the game's code uses stay the same; `game_hook_options_rows_done` (0x44448f) links up /
+  down around them and moves the cursor off one. The rows leave blank lines (the game places rows by
+  fixed y). Kept: difficulty, controller (+ config), detail levels, opponents, voices / sounds / music,
+  wave output, volumes, sessions refresh rate, the Recomp / Data disk / Accept buttons.
+- Recomp page: FRAME RATE, VSYNC (the 3DS's own pacing), SCALING FILTER, HUD SCALE, WIDESCREEN CROP
+  (the desktop renderer's only). Kept: DRAW DISTANCE, GAMEPAD IN MENUS, SMOOTH BIKE PITCH, ALL TRACKS.
+- Forced at load whatever a copied or edited file says: motoracer.ini frame rate -2, vsync on, Direct3D
+  on, the runtime's display modes on (`settings.cpp`; `MOTORACER_FRAMERATE` / `_VSYNC` / `_RENDERER`
+  still override for tests); the game's D3D on and FullScreen on (0x42b15a), 16/9 MODE on (per frame,
+  `3DS: 16/9 MODE on (not an option here)`).
+- Azahar: the Options cursor goes 0, 1, 3, 4, 6, 7, 8, 11, ... down and back up (never 5, 9 or 10),
+  screenshots of both pages checked.
+
 ### Race layout: 400x240 top, HUD on the bottom
 - 3DS display mode 400x300 with the 3D band made 240 rows (`game_hook_band`, `MOTORACER_3DS_BAND`): the
   race renders 400x240, 1:1 on the top screen.
@@ -381,6 +444,11 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   left, best lap (+ the best-lap list after a lap) and TIME / POS top right, gauges bottom right; the
   middle-left holds the track map (below). The big dial's right side is cut at the band's
   edge by the game itself (400-wide mode), as before.
+  Elements are formed from boxes that touch within half a text height, so a message passing a corner
+  element merges with it; the merged element is then too big or central and stayed on the top screen
+  whole (the speedometer flashing at the start, in the windowed mode above). Now draws of such an
+  element that lie inside a group's box from earlier frames of the race, with a texture that group drew
+  (or a model: a needle), stay in their group (`3ds hud: a draw of group N kept there`, first 8 logged).
   `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes (`MOTORACER_3DS_DUMP_VERTS=2`:
   the HUD draws' vertices only).
 - Exact screenshots (dev): `MOTORACER_3DS_SHOT=<ms ...>` (since start) and `MOTORACER_3DS_SHOT_RACE=<race
