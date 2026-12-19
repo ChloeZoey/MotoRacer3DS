@@ -146,7 +146,11 @@ Owner played through menus (mouse + keyboard) and a race (keyboard): sound effec
   entered (`0x5401c4` ≠ 0) and fewer than 3 initials (`0x540070` < 3); otherwise the normal menu mapping
   applies (D-pad to Continue, Cross). Affected desktop gamepads the same way.
 - 3DS: the system software keyboard types the initials (opens by itself on page 9) and the startup
-  name (Y on page 15); see docs/notes/30-3ds-port.md, Input. `MOTORACER_AUTOKEYS` knows `BACKSPACE`.
+  name (Y on page 15); see docs/notes/30-3ds-port.md, Input.
+- Gamepad on the startup name screen (page 15, all platforms): A was Enter, which takes the name at once
+  (and the page opens with the last name filled in and the highlight on ↵ OK). Now A = Space (presses
+  the highlighted letter / ← / ↵), B = Backspace, Start = Enter, and the highlight starts on A when a
+  gamepad is present; details in docs/notes/30-3ds-port.md, "ENTER YOUR NAME letter grid". `MOTORACER_AUTOKEYS` knows `BACKSPACE`.
 - `MOTORACER_AUTOKEYS` `PAD:A|B|X|Y|UP|DOWN|LEFT|RIGHT|START|BACK|LB|RB` taps a gamepad button as an
   event (the runtime's menu mapping; the game's own joystick polling still reads the device), and a
   `nav: key … skipped (game reads the pad)` line shows when the menu mapping holds back. PSP E2E with pad

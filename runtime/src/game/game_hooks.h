@@ -14,6 +14,9 @@ int initials_count();           // initials typed so far (0..3)
 constexpr int kInitialsMax = 3, kNameMax = 8;
 bool name_entry_active();       // the startup ENTER YOUR NAME screen (page 15)
 std::string name_text();        // the name on it so far (A..Z, up to kNameMax)
+bool name_highlight_from_ok_to_letters();   // its grid's highlight on OK moves to A (true if it did)
+int name_highlight();           // its grid's highlight: 0-25 A-Z, 26 delete, 27 OK
+void set_name_highlight(int item);
 int menu_page();                // the page manager's current page (-1 before it exists)
 bool lobby_chat_available();    // menu_nav.cpp: the Play Link lobby (page 8) can take a chat line
 void lobby_chat_send(const std::string &text);   // ... typed in for the player (printable ASCII)

@@ -119,8 +119,8 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
     once (and it then no longer opens by itself); cancel leaves the D-pad picker
     (up / down letter, right / A keep, left / B delete, Start confirm). Up to 3, A-Z 0-9, sent as
     WM_CHAR (Backspaces for any already typed, the letters, Enter), 60 ms apart;
-  - startup ENTER YOUR NAME, page 15 (per frame `0x487bb0`): the game's own letter grid works with the
-    D-pad and A; Y opens the keyboard with the current name (`0x5f6518`, length `0x5f1a44`, at most 8:
+  - startup ENTER YOUR NAME, page 15 (per frame `0x487bb0`): the game's own letter grid (below); Y
+    opens the keyboard with the current name (`0x5f6518`, length `0x5f1a44`, at most 8:
     `0x487a73`; the grid has A-Z only). Sent as WM_KEYDOWN / UP 50 ms apart: Backspaces (length + 1),
     the letters, Enter.
   The text is upper-cased and filtered to what the screen takes. The applet takes the GPU and both
@@ -135,6 +135,27 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   Enter, main menu; record page (row 1 marked by a temporary harness after a 1-lap warped race) "ab1!" ->
   initials AB1 shown in row 1. The applet itself (dialog, OK / cancel, return to the game with the
   picture intact) only on hardware / by hand in Azahar.
+- ENTER YOUR NAME letter grid (owner report, hardware: A took the name instead of typing the letter on
+  screen). How the game's page works (0x487bb0, keyboard mode only, i.e. menu +4 == 0): 28 items, 7 per
+  row: 0-25 A-Z, 26 ← (delete), 27 ↵ (OK); highlight `0x5f647c`. Keys (`[menu]+0xc`, jump table at
+  0x488748): arrows move it (left / right +-1, up / down +-7, wrapping over the 28); **Space** presses the
+  highlighted item (letter: 0x487a70 types it; ←: deletes; ↵: confirms if the name is not empty);
+  **Enter** confirms at once (name not empty); Backspace deletes and moves the highlight to ←; A-Z type
+  directly. Mouse mode: the item nearest the pointer is highlighted, a click presses it. The page's setup
+  (0x487070) fills in the last player's name ("DSI" on a first run, so the name is never empty) and puts
+  the highlight on ↵ — so with A = Enter the first A always took "DSI". Now (`host_window.cpp`,
+  `name_screen_button` / `name_screen_tick`, every platform with `ControllerMenus` on, so desktop pads
+  and the PSP too): on page 15 the pad's A sends Space, B Backspace, Start Enter (the key a button
+  pressed is the one released); the D-pad / stick stay the arrows. When the page opens with a gamepad
+  present (`SDL_HasGamepad`: always on 3DS / PSP), the highlight moves from ↵ to A (within the first
+  second; keyboard / mouse players keep the game's start on ↵). After B the game's move to ← is undone
+  (the highlight goes back where it was once the length drops). `MOTORACER_INPUT_LOG=1` logs
+  `controller: name screen ...` per press. Verified in Azahar with `MOTORACER_FAKE_HID` (the name page
+  shows on every start; A at ~45 s script time on the title reaches it): highlight on A at open; B x3
+  cleared "DSI"; D-pad + A typed M, O; B deleted O with the highlight left on O; A typed O again; T, O
+  -> "MOTO"; D-pad to ↵, A -> main menu (page 3). Second run: B x4 (the 4th on an empty name does
+  nothing), A on B, A on C, Start -> "BC", page 3. Third: Y with `MOTORACER_SWKBD_TEXT=Hello` -> "HELLO",
+  Enter, page 3 (unchanged).
 - Play Link (local wireless, 31-link-multiplayer.md): the session page and the lobby were mouse-only.
   The runtime gives their items D-pad links laid out as on screen (`menu_nav.cpp`, the game's own key
   handler moves the highlight, A clicks); Y in the lobby opens the software keyboard for a chat line

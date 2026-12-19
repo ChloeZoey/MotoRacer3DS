@@ -497,9 +497,19 @@ int initials_count() { return static_cast<int>(RD32(0x540070)); }
 
 // Startup ENTER YOUR NAME screen: page 15 (per frame 0x487bb0). Letters come from WM_KEYDOWN (A..Z,
 // also its own letter grid), Backspace deletes, Enter confirms; the name is at 0x5f6518, its length at
-// 0x5f1a44 (at most 8: 0x487a73 takes a letter while it is 7 or less).
-constexpr uint32_t NAME_TEXT = 0x5f6518, NAME_LEN = 0x5f1a44;
+// 0x5f1a44 (at most 8: 0x487a73 takes a letter while it is 7 or less). The grid's highlight is 0x5f647c:
+// 0-25 the letters, 26 delete, 27 OK, 7 per row; the page's setup (0x487070) puts it on OK when the
+// name is not empty (it starts with the last player's name, "DSI" on a first run).
+constexpr uint32_t NAME_TEXT = 0x5f6518, NAME_LEN = 0x5f1a44, NAME_HIGHLIGHT = 0x5f647c;
+constexpr uint32_t kNameOk = 27;
 bool name_entry_active() { return menu_page() == 15; }
+int name_highlight() { return static_cast<int>(RD32(NAME_HIGHLIGHT)); }
+void set_name_highlight(int item) { if (name_entry_active() && item >= 0 && item <= static_cast<int>(kNameOk)) WR32(NAME_HIGHLIGHT, static_cast<uint32_t>(item)); }
+bool name_highlight_from_ok_to_letters() {
+    if (!name_entry_active() || RD32(NAME_HIGHLIGHT) != kNameOk) return false;
+    WR32(NAME_HIGHLIGHT, 0);
+    return true;
+}
 std::string name_text() {
     uint32_t n = std::min<uint32_t>(RD32(NAME_LEN), kNameMax);
     std::string s;

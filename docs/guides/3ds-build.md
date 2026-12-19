@@ -72,8 +72,16 @@ the game's factory bindings).
 
 Typing: when a race earns a place in the TOP 5, the 3DS keyboard opens for your initials (up to 3
 letters or digits); Y opens it again, and without it the D-pad works too (up / down picks a letter,
-right or A keeps it, left or B deletes, Start confirms). On the ENTER YOUR NAME screen at the start,
-pick letters with the D-pad and A, or press Y to type the name (up to 8 letters) on the keyboard.
+right or A keeps it, left or B deletes, Start confirms). On the ENTER YOUR NAME screen at the start
+(up to 8 letters; it starts with the last name used, "DSI" the first time):
+
+| Button | ENTER YOUR NAME |
+|---|---|
+| D-pad / Circle Pad | move the highlight over the letters (it starts on A) |
+| A | type the highlighted letter; on ← delete the last letter; on ↵ (OK) take the name |
+| B | delete the last letter (the highlight stays where it is) |
+| Start | take the name |
+| Y | type the name on the 3DS keyboard instead |
 
 ## Play Link: two consoles over local wireless
 Two 3DS consoles in the same room can race each other (no internet, no access point: the consoles talk

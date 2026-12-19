@@ -263,13 +263,15 @@ void merged_key(KeySource s, uint32_t vk, uint32_t scancode, bool down, bool rep
 // Tab, held: the rear view (game_hooks.cpp, rear_view_button).
 namespace {
 constexpr uint32_t VK_RETURN_ = 0x0D, VK_ESCAPE_ = 0x1B, VK_LEFT_ = 0x25, VK_UP_ = 0x26, VK_RIGHT_ = 0x27,
-                   VK_DOWN_ = 0x28, VK_F1_ = 0x70, VK_F7_ = 0x76, VK_TAB_ = 0x09;
+                   VK_DOWN_ = 0x28, VK_F1_ = 0x70, VK_F7_ = 0x76, VK_TAB_ = 0x09, VK_BACK_ = 0x08, VK_SPACE_ = 0x20;
 uint32_t nav_scancode(uint32_t vk) {
     if (vk >= VK_F1_ && vk < VK_F1_ + 10) return 0x3B + (vk - VK_F1_);
     if (vk == VK_F1_ + 10 || vk == VK_F1_ + 11) return 0x57 + (vk - VK_F1_ - 10);   // F11, F12
     switch (vk) {
     case VK_RETURN_: return 0x1C;
     case VK_TAB_: return 0x0F;
+    case VK_BACK_: return 0x0E;
+    case VK_SPACE_: return 0x39;
     case VK_ESCAPE_: return 0x01;
     case VK_LEFT_: return 0x4B;
     case VK_UP_: return 0x48;
@@ -367,7 +369,7 @@ void send_queued_chars() {
 // The 3DS has no keyboard: its software keyboard applet types for the game. On the record page (9) it
 // opens by itself once initials are wanted (after auto_open_ms(), once the page has built up); Y opens it
 // again (cancel leaves the D-pad picker above). On the startup ENTER YOUR NAME screen (15, its own
-// letter grid works with the D-pad and A) Y opens it with the current name. The text, upper-cased and
+// letter grid works with the D-pad, A and B: name_screen_button) Y opens it with the current name. The text, upper-cased and
 // filtered to what the screen takes (name: A-Z, 8; initials: A-Z 0-9, 3), replaces what was there:
 // Backspaces, the characters, then Enter (initials as WM_CHAR, the name screen as WM_KEYDOWN / UP),
 // paced like the gamepad picker's characters. Elsewhere this does nothing.
@@ -491,6 +493,72 @@ void back_button(bool down, bool always) {
     }
     nav(VK_ESCAPE_, down, always);
 }
+// The startup ENTER YOUR NAME screen (page 15, per frame 0x487bb0) has its own letter grid: 28 items,
+// 7 per row (A-Z, then a delete arrow (26) and OK (27)), highlight at 0x5f647c, moved by the arrows
+// (left / right +-1, up / down +-7, wrapping). Space presses the highlighted item (types the letter,
+// deletes, or confirms on OK once a letter is typed), Enter confirms the name at once (with a letter
+// typed), Backspace deletes the last letter, A-Z type directly; the mouse highlights the nearest item
+// and a click presses it. A as Enter confirmed the name instead of typing (owner, 3DS): there A is
+// Space, B is Backspace (the page has no way back) and Start is Enter. The D-pad / stick stay arrows.
+// The key a button pressed is the one released, even if the page changed in between.
+// The page opens with the highlight on OK (a name is always there: the last player's, "DSI" on a first
+// run), so the first A would take that name, as the owner found. With a controller the highlight starts
+// on A instead (in the first second of the page: its setup may come a frame after the page number); Start,
+// or A on OK, takes the name.
+// The game's Backspace also moves the highlight to the delete arrow (26); B, a quick fix while typing on
+// the grid, keeps it where it was (put back once the game has taken the key).
+uint32_t name_held[SDL_GAMEPAD_BUTTON_COUNT];
+int name_keep_highlight = -1;
+size_t name_keep_len = 0;
+uint64_t name_keep_until = 0;
+void name_screen_tick() {
+    static bool was = false, done = false;
+    static uint64_t since = 0;
+    const bool on = game::name_entry_active();
+    if (name_keep_highlight >= 0) {
+        if (!on || SDL_GetTicks() > name_keep_until) name_keep_highlight = -1;
+        else if (game::name_text().size() < name_keep_len) {
+            if (game::name_highlight() == 26) game::set_name_highlight(name_keep_highlight);
+            name_keep_highlight = -1;
+        }
+    }
+    if (on && !was) since = SDL_GetTicks(), done = false;
+    was = on;
+    if (!on || done || SDL_GetTicks() - since > 1000 || !settings::get().controller_menus) return;
+    if (!SDL_HasGamepad()) return;   // keyboard / mouse players keep the game's start on OK
+    if (game::name_highlight_from_ok_to_letters()) {
+        done = true;
+        log("controller: name screen highlight from OK to A (\"%s\" so far)\n", game::name_text().c_str());
+    }
+}
+bool name_screen_button(int button, bool down) {
+    if (button < 0 || button >= SDL_GAMEPAD_BUTTON_COUNT) return false;
+    if (!down) {
+        const uint32_t vk = name_held[button];
+        if (!vk) return false;
+        name_held[button] = 0;
+        nav(vk, false, true);
+        return true;
+    }
+    if (!game::name_entry_active()) return false;
+    uint32_t vk = 0;
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: vk = VK_SPACE_; break;
+    case SDL_GAMEPAD_BUTTON_EAST: vk = VK_BACK_; break;
+    case SDL_GAMEPAD_BUTTON_START: vk = VK_RETURN_; break;
+    default: return false;
+    }
+    static const bool log_input = getenv("MOTORACER_INPUT_LOG") != nullptr;
+    if (log_input) log("controller: name screen %s (\"%s\" so far)\n", vk == VK_SPACE_ ? "presses the highlighted item (Space)" : vk == VK_BACK_ ? "deletes (Backspace)" : "confirms (Enter)", game::name_text().c_str());
+    if (vk == VK_BACK_ && !game::name_text().empty()) {
+        name_keep_highlight = game::name_highlight();
+        name_keep_len = game::name_text().size();
+        name_keep_until = SDL_GetTicks() + 1000;
+    }
+    name_held[button] = vk;
+    nav(vk, true, true);
+    return true;
+}
 }  // namespace
 
 void controller_event(const SDL_Event &e) {
@@ -516,6 +584,7 @@ void controller_event(const SDL_Event &e) {
     if (!settings::get().controller_menus) return;
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        if (name_screen_button(e.gbutton.button, down)) return;
         switch (e.gbutton.button) {
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: nav(VK_LEFT_, down); break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: nav(VK_RIGHT_, down); break;
@@ -631,6 +700,7 @@ void controller_tick() {
     autokeys_tick();
     send_queued_chars();
     system_keyboard_tick();
+    name_screen_tick();
     if (!held_vk || !nav_down[held_vk]) return;
     uint64_t now = SDL_GetTicks();
     if (now - held_since > 400 && now - last_repeat > 120) {
