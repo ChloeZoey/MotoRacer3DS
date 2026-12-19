@@ -113,6 +113,10 @@ void downscale_to_tex(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch,
 
 extern bool cpu_frame_presented;   // set by the CPU-frame presenter (the race HUD layout starts over)
 
+// Dev screenshots (MOTORACER_3DS_SHOT, gfx3ds.cpp): the targets as the frame before the next one begun
+// left them, to sdmc:/3ds/MotoRacer/shot_<tag>_<target>.raw.
+void request_shot(uint32_t tag);
+
 // Profiling / stats
 // Recording-side counters (game thread) and replay-side ones (the thread that replays: never reset by
 // the game thread; stats_tick reports the difference).

@@ -812,8 +812,10 @@ void dump_cmds(bool race) {
             "z %u%u f%u bl %u %u/%u at %u/%u cull %u tmb %u ck %u filt %u%u cl %u\n",
             i, c.count / 3, bx0, bx1, by0, by1, sz0, sz1, r0, r1, c.hud, c.screen, c.bottom, c.elem, (void *)c.tex,
             c.st.zen, c.st.zwrite, c.st.zfunc, c.st.blend, c.st.src, c.st.dst, c.st.atest, c.st.aref, c.st.cull, c.st.tmb, c.st.ckey, c.st.mag, c.st.min, c.st.clamp);
-        static const bool verts = getenv("MOTORACER_3DS_DUMP_VERTS") != nullptr;
-        for (uint32_t k = 0; verts && k < c.count && k < 120; k++) {
+        // MOTORACER_3DS_DUMP_VERTS=1: every draw's vertices; =2: only the HUD-depth draws'
+        static const int verts = getenv("MOTORACER_3DS_DUMP_VERTS") ? atoi(getenv("MOTORACER_3DS_DUMP_VERTS")) : 0;
+        const bool show = verts == 1 || (verts == 2 && c.hud);
+        for (uint32_t k = 0; show && k < c.count && k < 120; k++) {
             const TLVertex &v = c.verts[c.idx[k]];
             log("      v %.2f %.2f sz %.6f rhw %.8f c %08x uv %.4f %.4f\n", v.sx, v.sy, v.sz, v.rhw, v.color, v.tu, v.tv);
         }
@@ -873,7 +875,23 @@ void render(bool present, bool race) {
         dump_cmds(race);
         all_frames++;
     }
-    if (race) race_frames++;
+    if (race) {
+        race_frames++;
+        // MOTORACER_3DS_SHOT_RACE=<n> [<n> ...] (dev): screenshot after the n-th race frame (shot_<1000000 + n>_*):
+        // the same moments of a race whatever the emulator's speed
+        static std::vector<uint32_t> shots = [] {
+            std::vector<uint32_t> v;
+            if (const char *e = getenv("MOTORACER_3DS_SHOT_RACE"))
+                for (char *end; *e; e = end) {
+                    const unsigned long n = strtoul(e, &end, 10);
+                    if (end == e) { end = const_cast<char *>(e) + 1; continue; }
+                    v.push_back(static_cast<uint32_t>(n));
+                }
+            return v;
+        }();
+        for (uint32_t n : shots)
+            if (n == race_frames) g::request_shot(1000000 + n);
+    }
     const float sl = g::slider();   // stereo everywhere: races, intro, menus
     const bool async = present && g::async();
     Frame *f = &sync_frame;

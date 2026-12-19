@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <vector>
 
 #include "runtime.h"
 #include "n3ds_shaders_shbin.h"
@@ -353,6 +355,58 @@ void drain() {
     game_wait_us += now_us() - t0;
 }
 
+// MOTORACER_3DS_SHOT=<ms> [<ms> ...] (dev): at the first frame begun after each time (since start), the
+// targets as the previous frame left them (the GPU has finished it) are written to
+// sdmc:/3ds/MotoRacer/shot_<ms>_<target>.raw: "W H BPP\n" then the de-tiled colour buffer (rows of the
+// portrait buffer, RGBA8 as stored / RGB565). Exact pixels, unlike the emulator window (scaled).
+// request_shot(tag): the same at the next frame begun, named by the tag (MOTORACER_3DS_SHOT_RACE in
+// d3d_c3d.cpp: race frames). scripts/3ds/shot2png.py turns them into PNGs as seen on the screens.
+std::atomic<uint32_t> shot_requested{0};
+void request_shot(uint32_t tag) { shot_requested = tag; }
+
+void dev_shots() {
+    static std::vector<uint32_t> times;
+    static size_t next = 0;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char *e = getenv("MOTORACER_3DS_SHOT"))
+            for (char *end; *e; e = end) {
+                const unsigned long v = strtoul(e, &end, 10);
+                if (end == e) { end = const_cast<char *>(e) + 1; continue; }
+                times.push_back(static_cast<uint32_t>(v));
+            }
+    }
+    uint32_t t;
+    if (shot_requested) {
+        t = shot_requested;
+        shot_requested = 0;
+    } else {
+        if (next >= times.size()) return;
+        const uint64_t ms = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
+        if (ms < times[next]) return;
+        t = times[next++];
+    }
+    static const char *names[3] = {"topl", "topr", "bot"};
+    for (int s = 0; s < 3; s++) {
+        const C3D_FrameBuf &fb = targets[s]->frameBuf;
+        const uint32_t w = fb.width, h = fb.height, bpp = rgba8_targets ? 4 : 2;
+        GSPGPU_InvalidateDataCache(fb.colorBuf, w * h * bpp);
+        std::vector<uint8_t> out(static_cast<size_t>(w) * h * bpp);
+        const uint8_t *src = static_cast<const uint8_t *>(fb.colorBuf);
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++)
+                memcpy(&out[(static_cast<size_t>(y) * w + x) * bpp], src + static_cast<size_t>(tile_offset(x, y, w)) * bpp, bpp);
+        char path[96];
+        snprintf(path, sizeof path, "sdmc:/3ds/MotoRacer/shot_%lu_%s.raw", static_cast<unsigned long>(t), names[s]);
+        if (FILE *f = fopen(path, "wb")) {
+            fprintf(f, "%lu %lu %lu\n", static_cast<unsigned long>(w), static_cast<unsigned long>(h), static_cast<unsigned long>(bpp));
+            fwrite(out.data(), 1, out.size(), f);
+            fclose(f);
+        }
+    }
+}
+
 void frame_begin(bool sync, uint32_t ticket) {
     init();
     if (framing) return;
@@ -376,6 +430,7 @@ void frame_begin(bool sync, uint32_t ticket) {
         }
         any = true;
     }
+    dev_shots();
     STAGE("frame: recording GPU commands");
     if (ticket > 0 && done() < ticket - 1) done_v.store(ticket - 1, std::memory_order_release);
     rstats.sync_wait_us += now_us() - t0;
