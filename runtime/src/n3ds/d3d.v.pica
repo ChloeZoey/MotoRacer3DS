@@ -18,7 +18,7 @@
 .fvec eye       ; xy: this eye's clip offset at infinity, z: convergence sz (screen plane), w: gamma
 .fvec eyc       ; xy: constant clip offset
 .fvec texm      ; uv = (tu, tv) * texm.xy + texm.zw
-.fvec dep       ; x: depth offset e, y: depth scale (1 - 2e)
+.fvec dep       ; x: depth offset e, y: depth scale (1 - 2e), z / w: rhw' = rhw * z + w
 
 .constf k0(0.0, 1.0, 0.00392156862745098, 0.000001)
 .constf k1(0.00000001, 0.0, 0.0, 0.0)
@@ -65,8 +65,14 @@
 	add r2.y, dep.x, r2.y
 	mov r1.z, -r2.y
 
-	; w = 1 / rhw
-	max r2.z, tiny_rhw, inpos.w
+	; w = 1 / rhw' with rhw' = rhw * dep.z + dep.w: textured draws (dep.z 1, dep.w 0) take the game's
+	; rhw (perspective-correct texturing); untextured ones (dep.z 0, dep.w 1) w = 1: the game leaves rhw
+	; unset there (0 or stale values next to 1/256 in one triangle), and perspective-weighted Gouraud
+	; colours then smear one vertex's colour over the face (the name-entry letters' "z-fighting").
+	; Direct3D 5 interpolates those colours in screen space, which w = 1 does as well.
+	mul r2.z, dep.z, inpos.w
+	add r2.z, dep.w, r2.z
+	max r2.z, tiny_rhw, r2.z
 	rcp r2.z, r2.z
 	mul r1.xyz, r1.xyz, r2.zzz
 	mov r1.w, r2.z

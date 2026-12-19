@@ -75,6 +75,9 @@ bool map_mirrors();
 void set_eye(float ex, float ey, float conv, float gamma);
 void set_eye_const(float cy);
 void set_texm(float su, float sv, float ou, float ov);
+// w from the game's rhw (perspective-correct: textured draws) or w = 1 (untextured draws: the game leaves
+// rhw unset there; Direct3D 5 interpolates their colours in screen space).
+void set_perspective(bool on);
 void state_dirty();                                // forget cached GPU state (other code changed it)
 
 // Untextured / textured screen-space quad in pixels of the current map (draws immediately; its vertices

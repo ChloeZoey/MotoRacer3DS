@@ -40,6 +40,7 @@ shaderProgram_s program;
 int u_mapx = -1, u_mapy = -1, u_eye = -1, u_eyc = -1, u_texm = -1, u_dep = -1;
 float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {}, cur_eyc = 0;
 bool cur_map_set = false, cur_eye_set = false, cur_texm_set = false, cur_eyc_set = false;
+int cur_persp = -1;   // dep.zw: the game's rhw (1) or w = 1 (0); -1 unknown
 bool mirror = false;
 
 // Three per-frame arenas, in turn (vertices in the first 3/4, indices in the rest, both allocated
@@ -185,7 +186,8 @@ void init() {
     u_dep = shaderInstanceGetUniformLocation(program.vertexShader, "dep");
     // depth squeezed into [e, 1 - e] (e = 2^-20: HUD depths 0 and 1/65536 stay apart in 24 bits)
     const float e = 1.f / 1048576.f;
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_dep, e, 1.f - 2.f * e, 0.f, 0.f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_dep, e, 1.f - 2.f * e, 1.f, 0.f);
+    cur_persp = 1;
     set_eye(0, 0, 0, 0);
     set_eye_const(0);
     set_texm(1, 1, 0, 0);
@@ -295,6 +297,7 @@ void frame_begin(bool sync, uint32_t ticket) {
     rstats.sync_wait_us += now_us() - t0;
     framing = true;
     cur_map_set = cur_eye_set = cur_texm_set = cur_eyc_set = false;
+    cur_persp = -1;
     quad_cur = (quad_cur + 1) % NARENAS;
     quad_used = 0;
 }
@@ -415,6 +418,13 @@ void set_texm(float su, float sv, float ou, float ov) {
     memcpy(cur_texm, t, sizeof t);
     cur_texm_set = true;
     C3D_FVUnifSet(GPU_VERTEX_SHADER, u_texm, su, sv, ou, ov);
+}
+
+void set_perspective(bool on) {
+    if (cur_persp == static_cast<int>(on)) return;
+    cur_persp = on;
+    const float e = 1.f / 1048576.f;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_dep, e, 1.f - 2.f * e, on ? 1.f : 0.f, on ? 0.f : 1.f);
 }
 
 namespace {

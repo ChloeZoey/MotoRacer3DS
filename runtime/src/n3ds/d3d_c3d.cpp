@@ -514,6 +514,7 @@ void apply_state(Replay &r, const Cmd &c) {
         }
     }
     apply_tev(r, c.tex != nullptr, s.tmb, c.tex && c.tex->alpha, half);
+    g::set_perspective(c.tex != nullptr);
     if (c.tex) {
         TexData *t = c.tex;
         const uint8_t filt = static_cast<uint8_t>((s.mag ? 1 : 0) | (s.min ? 2 : 0) | (s.clamp ? 4 : 0));
@@ -792,9 +793,14 @@ void dump_cmds(bool race) {
             bx0 = std::min(bx0, v.sx); bx1 = std::max(bx1, v.sx); by0 = std::min(by0, v.sy); by1 = std::max(by1, v.sy);
         }
         log("  %3zu tri %3u box %5.1f..%5.1f x %5.1f..%5.1f sz %.6f..%.6f rhw %.4f..%.4f hud %d scr %d bot %d el %d tex %p | "
-            "z %u%u f%u bl %u %u/%u at %u/%u cull %u tmb %u ck %u\n",
+            "z %u%u f%u bl %u %u/%u at %u/%u cull %u tmb %u ck %u filt %u%u cl %u\n",
             i, c.count / 3, bx0, bx1, by0, by1, sz0, sz1, r0, r1, c.hud, c.screen, c.bottom, c.elem, (void *)c.tex,
-            c.st.zen, c.st.zwrite, c.st.zfunc, c.st.blend, c.st.src, c.st.dst, c.st.atest, c.st.aref, c.st.cull, c.st.tmb, c.st.ckey);
+            c.st.zen, c.st.zwrite, c.st.zfunc, c.st.blend, c.st.src, c.st.dst, c.st.atest, c.st.aref, c.st.cull, c.st.tmb, c.st.ckey, c.st.mag, c.st.min, c.st.clamp);
+        static const bool verts = getenv("MOTORACER_3DS_DUMP_VERTS") != nullptr;
+        for (uint32_t k = 0; verts && k < c.count && k < 120; k++) {
+            const TLVertex &v = c.verts[c.idx[k]];
+            log("      v %.2f %.2f sz %.6f rhw %.8f c %08x uv %.4f %.4f\n", v.sx, v.sy, v.sz, v.rhw, v.color, v.tu, v.tv);
+        }
     }
 }
 
