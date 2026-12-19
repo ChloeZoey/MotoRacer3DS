@@ -771,20 +771,40 @@ void hud_layout() {
     // not jump as elements come and go (the best lap appears after a lap, messages blink).
     static Box sticky[6];
     static bool sticky_used[6];
+    static std::vector<const TexData *> sticky_tex[6];   // the textures each group's sprites used this race
     if (race_reset || g::cpu_frame_presented) {
         race_reset = g::cpu_frame_presented = false;
-        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false;
+        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false, sticky_tex[k].clear();
     }   // index: column (0 left, 1 right) * 3 + row (0 top, 1 middle, 2 bottom)
     std::vector<int> group_of(n, -1);
     for (size_t i = 0; i < n; i++) {
         if (!member[i]) continue;
-        const Box &b = box[root(i)];
-        if (b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f) continue;   // fades, backdrops, the race-end place
-        const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
-        if (cx >= W / 3.f && cx <= W * 2.f / 3.f) continue;              // middle column: stays on top
-        const int gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
-        Group &gr = groups[gi];
         const Cmd &c = cmds[hud[i]];
+        const Box &b = box[root(i)];
+        int gi = -1;
+        const bool too_big = b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f;   // fades, backdrops, the race-end place
+        const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
+        if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
+            gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
+        if (gi < 0) {
+            // An element that stays on top only because a message came near it and the two merged (the
+            // owner's speedometer "flashing between the top and bottom screen" at the start while other
+            // text showed): its draws inside the box of a group already placed this race, with a texture
+            // that group drew (or a model: a needle), stay in their group.
+            for (int k = 0; k < 6 && gi < 0; k++) {
+                if (!sticky_used[k]) continue;
+                const Box &sb = sticky[k];
+                if (c.x0 < sb.x0 - 1 || c.x1 > sb.x1 + 1 || c.y0 < sb.y0 - 1 || c.y1 > sb.y1 + 1) continue;
+                const auto &tl = sticky_tex[k];
+                if (!c.screen || std::find(tl.begin(), tl.end(), c.tex) != tl.end()) gi = k;
+            }
+            if (gi < 0) continue;
+            static uint32_t kept = 0;
+            if (kept++ < 8) log("3ds hud: a draw of group %d kept there (its element merged with a message)\n", gi);
+        } else if (c.screen && std::find(sticky_tex[gi].begin(), sticky_tex[gi].end(), c.tex) == sticky_tex[gi].end()) {
+            sticky_tex[gi].push_back(c.tex);
+        }
+        Group &gr = groups[gi];
         gr.used = true;
         gr.b.x0 = std::min(gr.b.x0, c.x0); gr.b.y0 = std::min(gr.b.y0, c.y0);
         gr.b.x1 = std::max(gr.b.x1, c.x1); gr.b.y1 = std::max(gr.b.y1, c.y1);
