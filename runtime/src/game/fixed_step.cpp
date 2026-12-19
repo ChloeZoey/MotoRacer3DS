@@ -66,6 +66,17 @@ struct State {
     bool this_draw_only = false;   // the current frame skipped the logic
 } st;
 
+// With MOTORACER_PROF: the cost of a logic step and of the draws (logic frames' and draw-only
+// frames'), averages and worst per 5 s. At 60 fps a logic frame does both within one display frame,
+// so its sum is what has to fit 16.7 ms.
+struct StepTiming {
+    bool on = false;
+    double gate = 0, draw0 = 0;
+    double logic_sum = 0, logic_max = 0, dl_sum = 0, dl_max = 0, dd_sum = 0, dd_max = 0, both_max = 0;
+    uint32_t logic_n = 0, dd_n = 0;
+    double next_log = 0;
+} stt;
+
 // MOTORACER_DRAW_DIFF=1 (dev): what the draw call itself changes in the game's static data (.data),
 // on draw-only frames; every 5 s the small runs of dwords changed in most of them, with their values
 // (state the draw advances per call, which a draw-only frame advances too often).
@@ -319,6 +330,7 @@ extern "C" int game_hook_step_gate(void) {
 #ifndef __PSP__
     if (!enabled()) return 0;
     static const bool diff_init = [] {
+        stt.on = getenv("MOTORACER_PROF") && *getenv("MOTORACER_PROF") && *getenv("MOTORACER_PROF") != '0';
         dd.logic = getenv("MOTORACER_LOGIC_DIFF") != nullptr;
         dd.on = dd.logic || getenv("MOTORACER_DRAW_DIFF") != nullptr;
         return true;
@@ -340,6 +352,7 @@ extern "C" int game_hook_step_gate(void) {
     }
     // a logic step
     st.this_draw_only = false;
+    stt.gate = now;
     if (dd.on && dd.logic) diff_snapshot();
     st.acc = std::max(0.0, st.acc - period);
     if (st.acc > period) st.acc = 0;   // more than a step behind: dropped (no burst of steps)
@@ -394,6 +407,7 @@ extern "C" void game_hook_draw_begin(void) {
         log("I %.2f %c a %.3f cam %.2f %.2f %.2f bike %.2f %.2f\n", now, st.this_draw_only ? 'd' : 'L',
             (now - ip.step_time) / TICK_MS, RDF32(CAMERAS + 0x98), RDF32(CAMERAS + 0x9c), RDF32(CAMERAS + 0xa0),
             RDF32(BIKES + BIKE_SIZE * RD32(0x508834) + 0x30), RDF32(BIKES + BIKE_SIZE * RD32(0x508834) + 0x38));
+    stt.draw0 = now_ms();
     st.saved_f = RD32(FRAME_F), st.swapped = true;
     // in hundredths of a second, as the draw gets it: the bike loop 0x47df40 has scaled the frame time
     // by [0x4d1970] (0.1) for everything after it (in ms, the race-end place number spun 10 times as fast)
@@ -405,6 +419,26 @@ extern "C" void game_hook_draw_end(void) {
 #ifndef __PSP__
     if (st.swapped) WR32(FRAME_F, st.saved_f), st.swapped = false;
     interp_restore();
+    if (stt.on && stt.draw0 > 0) {
+        const double t = now_ms(), d = t - stt.draw0;
+        if (st.this_draw_only) {
+            stt.dd_sum += d, stt.dd_max = std::max(stt.dd_max, d), stt.dd_n++;
+        } else if (stt.gate > 0) {
+            const double l = stt.draw0 - stt.gate;
+            stt.logic_sum += l, stt.logic_max = std::max(stt.logic_max, l), stt.logic_n++;
+            stt.dl_sum += d, stt.dl_max = std::max(stt.dl_max, d), stt.both_max = std::max(stt.both_max, l + d);
+        }
+        stt.draw0 = 0;
+        if (t >= stt.next_log) {
+            if (stt.logic_n && stt.next_log > 0)
+                log("fixed step: logic %.2f ms (max %.2f), its draw %.2f (max %.2f), both max %.2f; draw-only %.2f (max %.2f) "
+                    "[%u logic, %u draw-only]\n", stt.logic_sum / stt.logic_n, stt.logic_max, stt.dl_sum / stt.logic_n, stt.dl_max,
+                    stt.both_max, stt.dd_n ? stt.dd_sum / stt.dd_n : 0.0, stt.dd_max, stt.logic_n, stt.dd_n);
+            const double next = t + 5000;
+            stt = StepTiming{};
+            stt.on = true, stt.next_log = next;
+        }
+    }
     draw_diff_end(now_ms());
     st.this_draw_only = false;
 #endif
