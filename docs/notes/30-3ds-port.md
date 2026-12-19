@@ -539,6 +539,16 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
 - Flat pictures (CPU-drawn menu frames, CPU uploads in D3D frames): a constant shift putting them 25%
   of the separation behind the screen (`MOTORACER_3D_FLAT`); the menus' D3D sprites at sz 0 stay on the
   plane, in front of them.
+- Menus with 3D models over a CPU-drawn picture (bike select, name entry; owner: "the biker looks flat
+  against the background"): with the old settings the rider (sz 0.022-0.024) got 1 - sqrt(0.012/0.023)
+  = 0.28 of the separation, the picture 0.25 — the same depth. Now (not in races) a frame that has a
+  CPU upload and non-HUD 3D draws after it gets its screen plane at the models' nearest sz (the model's
+  front on the screen), gamma 3 for the model's own depth (`MOTORACER_3D_MENU_MODEL_GAMMA`) and the
+  picture 0.4 of the separation behind (`MOTORACER_3D_MENU_BG`). Pictures without models (title, plain
+  menus) keep 0.25. Measured in Azahar exact shots (`MOTORACER_3DS_SHOT`, topl vs topr, FORCE=1,
+  sep 20): bike page picture incl. its text 8 px of disparity (was 5), rider 3-4 px (was ~5-6);
+  name entry letters ~1 px, picture 8 px; title screen still 5 px. The shots come straight from the
+  render targets, so this check needs no Azahar config change.
 - Edges: in full-screen pictures the 3D draws are enlarged horizontally by (1 + sep / 400) about the
   centre in stereo (overscan) so the shifted far plane still covers the screen edges (no black strip);
   4:3 pictures shift into their black bars.

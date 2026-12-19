@@ -1,6 +1,7 @@
 // citro3d context (docs/notes/30-3ds-port.md, Graphics): see gfx3ds.h.
 #include "gfx3ds.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -901,6 +902,11 @@ float stereo_conv(bool race) {
 }
 float stereo_gamma() { static const float v = env_f("MOTORACER_3D_GAMMA", 0.5f); return v; }
 float stereo_flat_depth() { static const float v = env_f("MOTORACER_3D_FLAT", 0.25f); return v; }
+float stereo_menu_bg() { static const float v = std::clamp(env_f("MOTORACER_3D_MENU_BG", 0.4f), 0.f, 1.f); return v; }
+float stereo_menu_model_gamma() {
+    static const float v = std::clamp(env_f("MOTORACER_3D_MENU_MODEL_GAMMA", 3.f), 0.1f, 16.f);
+    return v;
+}
 
 float slider() {
     static const char *force = getenv("MOTORACER_3D_FORCE");   // dev: a fixed slider position (emulator tests)

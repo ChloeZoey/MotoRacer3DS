@@ -346,6 +346,14 @@ bool frame_used = false;                      // GPU drawing since the last pres
 uint32_t pending_flags = 0, pending_argb = 0;
 float pending_depth = 1.f;
 bool cpu_dirty = false;                       // the guest back buffer is newer than the GPU picture
+// Menu frames that put 3D models over a CPU-drawn picture (the bike select page: the rider over the
+// page's backdrop, text and buttons): the picture had been at 25% of the separation behind the screen and
+// the rider (sz ~0.022-0.024, conv 0.012, gamma 0.5) at ~28%, i.e. no depth between them (owner: "the
+// biker looks flat against the background"). Such frames now put the models' nearest point on the
+// screen plane, spread the model's own depth (gamma MOTORACER_3D_MENU_MODEL_GAMMA, default 3) and the
+// picture deeper (MOTORACER_3D_MENU_BG, default 0.4 of the separation); pictures alone stay at 0.25.
+bool frame_upload = false;                    // this frame has a CPU-drawn picture
+float frame_model_sz = 1e9f;                  // the nearest depth of its 3D draws after the picture
 
 // Upload textures: the guest picture scaled to its screen size (512x256 RGB565), a ring; a slot is
 // reused once the GPU is done with the frame that used it.
@@ -409,6 +417,8 @@ void record_upload() {
     c.up = t;
     cmds.push_back(c);
     cpu_dirty = false;
+    frame_upload = true;
+    frame_model_sz = 1e9f;   // only models drawn over the picture count
 }
 
 void clear_guest() {
@@ -1038,6 +1048,15 @@ void render(bool present, bool race) {
     f->conv = g::stereo_conv(race);
     f->gamma = g::stereo_gamma();
     f->flat = g::stereo_flat_depth();
+    if (!race && frame_upload && frame_model_sz < 1.f) {   // 3D models over a CPU picture (above)
+        f->conv = frame_model_sz;
+        f->gamma = g::stereo_menu_model_gamma();
+        f->flat = g::stereo_menu_bg();
+    }
+    if (present) {
+        frame_upload = false;
+        frame_model_sz = 1e9f;
+    }
     // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
     if (present && race) n3ds_map::snapshot(f->map);   // its dots go into the arena flushed below
@@ -1244,6 +1263,15 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
             x0 = std::min(x0, v.sx); x1 = std::max(x1, v.sx);
             y0 = std::min(y0, v.sy); y1 = std::max(y1, v.sy);
         }
+    }
+    if (!hud && frame_upload) {
+        float m = frame_model_sz;
+        for (uint32_t t = 0; t < 3 * ntri; t++) {
+            uint32_t i = base + indices[t];
+            if (indices[t] >= nverts || i >= lim) continue;
+            if (batch[i].sz > 0.f && batch[i].sz < m) m = batch[i].sz;
+        }
+        frame_model_sz = m;
     }
     c.hud = hud;
     c.screen = hud && screen;

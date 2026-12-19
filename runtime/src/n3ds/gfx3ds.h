@@ -104,6 +104,10 @@ float stereo_sep();
 float stereo_conv(bool race);
 float stereo_gamma();
 float stereo_flat_depth();
+// Menu frames with 3D models over a CPU-drawn picture (the bike select page): the picture's depth and the
+// models' depth curve (their nearest point on the screen plane).
+float stereo_menu_bg();
+float stereo_menu_model_gamma();
 
 // Stereo: the 3D slider (0..1) read once per presented frame.
 float slider();
