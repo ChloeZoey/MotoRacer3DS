@@ -56,6 +56,21 @@ struct Texture {
 };
 std::vector<std::pair<TexData *, uint32_t>> graveyard;   // (data, ticket of the frame being recorded then)
 
+// Textures in VRAM (MOTORACER_3DS_TEX_VRAM): the GPU samples VRAM much faster than FCRAM (the linear heap,
+// shared with all four CPU cores). The CPU cannot write VRAM: a texture is converted into linear memory
+// as before (the staging copy) and the replay of the frame that first uses it copies it into VRAM with a
+// GX texture copy (in the frame's GPU queue, before its draws). The staging copy is freed once the GPU
+// finished that frame. Textures go to VRAM while it has room (a reserve is kept), else stay in linear memory.
+struct VramUpload { void *src, *dst; uint32_t size; };
+std::vector<VramUpload> vram_pending;                        // converted since the last hand-over
+std::vector<std::pair<void *, uint32_t>> staging_graveyard;  // (staging copy, ticket of its upload's frame)
+bool tex_vram() {
+    static const bool on = [] {
+        const char *e = getenv("MOTORACER_3DS_TEX_VRAM");
+        return e ? *e != '0' : true;
+    }();
+    return on;
+}
 // 8-bit paletted textures as 16-bit (RGB565, or RGBA5551 when colour-keyed) instead of RGBA8: half the
 // memory and the GPU's texture bandwidth; the game draws a 16-bit 565 picture (MOTORACER_3DS_TEX16=0: RGBA8).
 bool tex16() {
@@ -74,6 +89,14 @@ void retire(TexData *d) {
 void bury(bool all) {
     size_t k = 0;
     const uint32_t done = g::done();
+    {
+        size_t j = 0;
+        for (auto &e : staging_graveyard) {
+            if (all || e.second <= done) linearFree(e.first);
+            else staging_graveyard[j++] = e;
+        }
+        staging_graveyard.resize(j);
+    }
     for (auto &e : graveyard) {
         if (all || e.second <= done) {
             C3D_TexDelete(&e.first->tex);
@@ -152,6 +175,19 @@ void tile_into(const T *px, uint32_t tw, uint32_t th, T *out) {
     }
 }
 
+// A converted texture (in linear memory) out of the CPU caches, and into VRAM when that is on and has room:
+// the linear copy becomes the staging copy of an upload done by the replay (see vram_pending).
+constexpr uint32_t VRAM_RESERVE = 256u << 10;
+TexData *to_vram(TexData *d) {
+    GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
+    if (!tex_vram() || vramSpaceFree() < d->tex.size + VRAM_RESERVE) return d;
+    void *v = vramAlloc(d->tex.size);
+    if (!v) return d;
+    vram_pending.push_back({d->tex.data, v, d->tex.size});
+    d->tex.data = v;   // C3D_TexDelete frees VRAM by address
+    return d;
+}
+
 // Converts the surface into a new tiled PICA texture: guest row y at tiled row y from the start of
 // memory, which the PICA samples at t = 1 - (y + 0.5) / th (its t = 1 is the first row in memory), so
 // draws use t = 1 - v * h / th (set_texm). Every texel is written (hardware does not zero memory).
@@ -206,8 +242,7 @@ TexData *convert(Surface *s) {
         finish_texels<uint16_t>(px.data(), s->w, s->h, tw, th,
                                 keyed ? Fmt<uint16_t>{1, 0xFFFE} : Fmt<uint16_t>{0, 0xFFFF});
         tile_into<uint16_t>(px.data(), tw, th, static_cast<uint16_t *>(d->tex.data));
-        GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
-        return d;
+        return to_vram(d);
     }
     if (s->bpp == 8) {
         uint32_t pal[256];
@@ -227,8 +262,7 @@ TexData *convert(Surface *s) {
         }
         finish_texels<uint32_t>(px.data(), s->w, s->h, tw, th, {keyed ? 0xFFu : 0u, 0xFFFFFF00u});
         tile_into<uint32_t>(px.data(), tw, th, static_cast<uint32_t *>(d->tex.data));
-        GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
-        return d;
+        return to_vram(d);
     }
     static std::vector<uint16_t> px;
     px.resize(static_cast<size_t>(tw) * th);
@@ -259,8 +293,7 @@ TexData *convert(Surface *s) {
                                                 : Fmt<uint16_t>{0, 0xFFFF};
     finish_texels<uint16_t>(px.data(), s->w, s->h, tw, th, f);
     tile_into<uint16_t>(px.data(), tw, th, static_cast<uint16_t *>(d->tex.data));
-    GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
-    return d;
+    return to_vram(d);
 }
 
 TexData *texture_for(Surface *s) {
@@ -336,6 +369,7 @@ struct Frame {
     float sep = 0.f;          // stereo: total separation at infinity (pixels, slider applied)
     float conv = 0.f, gamma = 1.f, kx = 1.f, flat = 0.f;   // screen plane sz, depth curve, overscan, flat picture depth
     uint32_t ticket = 0;
+    std::vector<VramUpload> uploads;   // textures to copy into VRAM before the draws
 };
 Frame frames[2];       // posted to the render thread, in turn (one queued while the other replays)
 int frame_slot = 0;
@@ -888,6 +922,8 @@ void bottom_screen(const Frame &f) {
 void replay_frame(Frame &f) {
     const uint64_t t0 = svcGetSystemTick();
     g::frame_begin(f.present, f.ticket);
+    for (const VramUpload &u : f.uploads) g::copy_to_vram(u.src, u.dst, u.size);
+    f.uploads.clear();
     if (f.present) {
         g::rstats.frames++;
         g::set_stereo(f.stereo);
@@ -982,6 +1018,9 @@ void render(bool present, bool race) {
     // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
     f->ticket = g::issue();
+    f->uploads.swap(vram_pending);
+    vram_pending.clear();
+    for (const VramUpload &u : f->uploads) staging_graveyard.push_back({u.src, f->ticket});
     g::arena_flush();
     if (async) g::post(replay_job, f);
     else replay_frame(*f);
@@ -1039,7 +1078,8 @@ bool init() {
     static bool logged = false;
     if (!logged) {
         logged = true;
-        log("3ds d3d: paletted textures %s\n", tex16() ? "16-bit (MOTORACER_3DS_TEX16=0: RGBA8)" : "RGBA8");
+        log("3ds d3d: paletted textures %s, textures in %s\n", tex16() ? "16-bit (MOTORACER_3DS_TEX16=0: RGBA8)" : "RGBA8",
+            tex_vram() ? "VRAM while it has room (MOTORACER_3DS_TEX_VRAM=0: linear memory)" : "linear memory");
     }
     return true;
 }

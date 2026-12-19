@@ -610,6 +610,12 @@ void split() {
     C3D_FrameSplit(cmdlist_flags());
 }
 
+void copy_to_vram(const void *src, void *dst, uint32_t size) {
+    if (!framing) return;
+    split();   // (room for the copy too)
+    GX_TextureCopy(static_cast<u32 *>(const_cast<void *>(src)), 0, static_cast<u32 *>(dst), 0, size, GX_TRANSFER_RAW_COPY(1));
+}
+
 void kick() {
     if (!framing || !early_chunk()) return;
     split();

@@ -55,6 +55,9 @@ void split();   // C3D_FrameSplit with this backend's command-list flush (before
 // starts the GPU at frame end). early_chunk(): draws per command list (0: off, kick() does nothing).
 void kick();
 int early_chunk();
+// In a frame, before its draws: a GX texture copy of a converted texture (linear memory, flushed) into
+// its VRAM block (MOTORACER_3DS_TEX_VRAM, d3d_c3d.cpp).
+void copy_to_vram(const void *src, void *dst, uint32_t size);
 bool in_frame();
 // Start drawing on a screen target; `clear`: fill colour (0xRRGGBBAA) and depth first.
 void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF, bool colour = true);   // colour false: depth only
