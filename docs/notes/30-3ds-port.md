@@ -174,3 +174,75 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
 - Hardware: dspfirm.cdc requirement, HOME / sleep / power-off paths, FPSCR value, the .3dsx's memory on
   New / old 3DS, Ogg decoding cost, C-stick through ir:rst, old 3DS system-core thread.
 - Crash handler: `threadOnException` on the game thread (n3ds.cpp) logs "CPU exception" + the runtime's FATAL state; untested (needs a deliberate fault), and Luma3DS only passes exceptions on when no debugger is attached.
+
+## Graphics (2026-12-19)
+Files: `runtime/src/n3ds/gfx3ds.{h,cpp}` (citro3d setup, targets, arenas, screen maps, stats),
+`d3d_c3d.cpp` (`dx::gpu` for the game's Direct3D 5 Execute buffers), `gpu_3ds.cpp` (`host::gpu`
+presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the PSP's design
+(`25-psp-port.md`, `d3d_ge.cpp`): draws recorded per frame, replayed at present.
+
+### Pipeline
+- Targets: top left / right 240x400 RGBA8 + D24S8, bottom 240x320; output RGB8. Screens are rotated:
+  the map is clip.x = 1 - 2*y/240, clip.y = 1 - 2*x/W (uniforms `mapx`, `mapy`, dot products with
+  (sx, sy, 1)), so screen-space D3DTLVERTEXes go to the GPU unchanged: the vertex buffer is the game's
+  32-byte vertices (attributes: float4 position+rhw, ubyte4 colour, 4 bytes of specular skipped, float2 uv).
+- Depth: d = 2^-20 + clamp(sz)(1 - 2^-21), z_out = -d*w with w = 1/rhw (perspective-correct texturing),
+  `C3D_DepthMap(true, -1, 0)`; D3D's ZFUNC maps straight to PICA's.
+- Recording: `add_vertices` copies a batch into one of two alternating 2 MB linear arenas (vertices
+  3/4, indices 1/4, both bump-allocated); `draw` stores state + texture + indices relative to the
+  arena's vertex base (49152 vertices fit 16-bit indices), so consecutive draws with the same state and
+  texture merge into one GPU draw even across vertex batches. ~92% of the remaining breaks are texture
+  changes (~400-500 draws per race frame); a texture atlas would be the next step.
+- Textures: converted on first use / change to PICA formats (8-bit paletted -> RGBA8, 4444 -> RGBA4,
+  1555 -> RGBA5551, colour-keyed 565 -> 5551 with alpha 0, 565 as is), power-of-two, Morton-tiled; the
+  guest's row y is tiled row y and t = 1 - v (PICA's t = 1 is the first row in memory). Replaced
+  textures are freed two frames later (the GPU may still read them).
+- TEV: one stage per TEXTUREMAPBLEND (MODULATE / MODULATEALPHA / DECAL / DECALALPHA / ADD / COPY);
+  SRC = DST = INVSRCALPHA (the game's 50% mix) becomes SRCALPHA / INVSRCALPHA with alpha 0.5 (TEV
+  constant), as on the desktop. Colour key = alpha test GREATER 0.
+- CPU drawing (menus, 640x480 16-bit): presents through `host::gpu::present16` (2x2-averaged to 320x240,
+  centred, black side bars, ~55 fps in the emulator). CPU writes between GPU draws are uploaded as a
+  textured quad (one of 4 ring textures); a CPU read after GPU drawing (`sync_to_cpu`) renders, copies the
+  target back with a display transfer and upscales into the guest buffer (implemented, hit rarely,
+  not visually verified).
+- Pacing: `frame_rate = -2` on the 3DS (display rate; settings.h) and vsync by waiting for a vblank in
+  `frame_begin` only when none passed since the last present (C3D_FRAME_SYNCDRAW always waited,
+  which quantised 25 fps to 20).
+
+### Race layout: 400x240 top, HUD on the bottom
+- 3DS display mode 400x300 with the 3D band made 240 rows (`game_hook_band`, `MOTORACER_3DS_BAND`): the
+  race renders 400x240, 1:1 on the top screen.
+- HUD split (as the desktop's hud_record / hud_apply): draws with every vertex at sz 0 or 1/65536 are
+  HUD; they are grouped into elements (overlapping boxes, 3D needles inside a sprite box join it).
+  Elements in the middle column (GET READY, countdown, lap / wrong-way messages) and any larger than half
+  the screen stay on the top screen; the corner groups (lap + time, best lap, time / position, gauges)
+  go to the bottom screen, each region's box sticky over a race (no jumping as elements appear), scaled
+  2x / 1.5x / 1x where they fit without overlap (gauges first), over a blue-grey gradient.
+  `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes.
+- HUD draws are drawn at screen depth in both eyes.
+
+### Stereo 3D
+- In races only, when the slider is above 0.02: both eyes are replayed from the same recording with a
+  shift in the vertex shader: clip.x += eye * (1 - min(conv / sz, 1.5)), i.e. sep/2 px at infinity, 0 at
+  sz = conv (the screen plane), negative (pop-out, capped) nearer. Defaults: 14 px separation at full
+  slider (`MOTORACER_3D_SEP`), conv 0.02 (`MOTORACER_3D_CONV`). `MOTORACER_3D_FORCE=<0..1>` fixes the
+  slider (the emulator's slider is not scriptable). Verified with SEP=80 in a screenshot of the left eye:
+  the scenery shifts by the full amount, the player's bike less, the HUD not at all. Comfort / depth
+  tuning needs real hardware.
+
+### Measured (Azahar, New 3DS mode; emulator timing is not hardware timing)
+- Menus ~55-58 fps; intro D3D animation 30 (its own pacing).
+- Race, mono: 26 fps at the start (full grid in view) to 31-49 fps later; present 5-8 ms of a 30-38 ms
+  frame (citro3d command building ~13 us per draw); `MOTORACER_PROF`: the game's own render natives
+  (faces / faces2 / transform / poly setup / flush ≈ 15-18 ms) dominate. Stereo: ~22 fps at the start
+  (the replay runs twice).
+- `MOTORACER_GPU_STATS=1`: every 5 s fps, draws (merged), triangles, texture conversions, present CPU,
+  citro3d CPU / GPU times, free linear memory (~28 MB of 40 MB free in races).
+
+### Open (graphics)
+- 60 fps in races: not reached in the emulator; needs hardware measurement, then texture atlasing /
+  fewer draws, a cheaper replay for the second eye (record the command list once), and work on the
+  render natives.
+- Stereo edge: the far scenery shifts up to sep/2 px, leaving a thin black strip at a screen edge.
+- `sync_to_cpu` downloads (mixed CPU / GPU menu frames) not visually verified; old 3DS untested.
+- `MOTORACER_3DS_CULL_FLIP` (dev) flips the cull mapping if a model is seen inside out.
