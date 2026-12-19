@@ -22,6 +22,7 @@
 
 .constf k0(0.0, 1.0, 0.00392156862745098, 0.000001)
 .constf k1(0.00000001, 0.0, 0.0, 0.0)
+.constf k2(16.0, 0.5, 0.0625, 0.0)
 .alias zeros k0.xxxx
 .alias ones k0.yyyy
 .alias inv255 k0.zzzz
@@ -37,8 +38,14 @@
 .alias intc v2
 
 .proc main
-	; (sx, sy, 1)
-	mov r0.xy, inpos.xy
+	; (sx, sy, 1), sx / sy snapped to 1/16 pixel: the game computes a vertex shared by polygons
+	; (clipped edges, the far scenery's joins) separately per polygon in single-precision x87, a few
+	; 1/1000 pixel apart; snapped, they land on the same subpixel and the joins close (the owner's thin
+	; lines between distant geometry). Integer-cornered 2D sprites are unchanged.
+	mul r0.xy, k2.xx, inpos.xy
+	add r0.xy, k2.yy, r0.xy
+	flr r0.xy, r0.xy
+	mul r0.xy, k2.zz, r0.xy
 	mov r0.z, ones
 	mov r0.w, zeros
 	dp3 r1.x, mapx, r0
