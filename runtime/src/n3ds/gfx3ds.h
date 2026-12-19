@@ -22,6 +22,9 @@ enum Screen { TOP_LEFT = 0, TOP_RIGHT = 1, BOTTOM = 2 };
 
 void init();                                   // gfx + citro3d + targets + shader (once)
 C3D_RenderTarget *target(Screen s);
+bool targets_rgba8();   // colour buffers RGBA8 (else RGB565)
+// Memory-fill clear of a target (colour 0xRRGGBBAA, converted to the buffer's format; depth 24-bit).
+void clear(Screen s, C3D_ClearBits bits, uint32_t rgba, uint32_t depth);
 
 // GPU frames are numbered by tickets in submission order (issue() on the recording thread, for every
 // frame handed to citro3d: presented, flushed or CPU-drawn). done() is the newest ticket the GPU has

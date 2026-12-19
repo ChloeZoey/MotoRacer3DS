@@ -553,17 +553,21 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
     const uint32_t s_w = f.s_w, s_h = f.s_h;
     const std::vector<Place> &elem_place = f.place;
     int cur_elem = -2;
+    bool fresh = top && (f.clear_first || scr == g::TOP_RIGHT);   // just cleared to black, depth 1
     for (const Cmd &c : f.cmds) {
         if (c.kind == Cmd::Clear) {
             if (!top) continue;
             C3D_ClearBits bits = static_cast<C3D_ClearBits>(((c.flags & 1) ? C3D_CLEAR_COLOR : 0) | ((c.flags & 2) ? C3D_CLEAR_DEPTH : 0));
             if (!bits) continue;
             float d = c.depth < 0.f ? 0.f : c.depth > 1.f ? 1.f : c.depth;
+            // the race's depth-only clear at the start of a frame that was just cleared: nothing to do
+            if (fresh && !(c.flags & 1) && d >= 1.f) continue;
             C3D_FrameSplit(0);
-            C3D_RenderTargetClear(g::target(scr), bits, (c.argb << 8) | 0xFF, static_cast<uint32_t>(d * 16777215.f));
+            g::clear(scr, bits, (c.argb << 8) | 0xFF, static_cast<uint32_t>(d * 16777215.f));
             g::rstats.clears++;
             continue;
         }
+        fresh = false;
         if (c.kind == Cmd::Upload) {
             if (!top) continue;
             g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
@@ -902,7 +906,8 @@ void download_target() {
     C3D_SyncDisplayTransfer(static_cast<u32 *>(fb.colorBuf), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
                             reinterpret_cast<u32 *>(readback), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+                                GX_TRANSFER_IN_FORMAT(g::targets_rgba8() ? GX_TRANSFER_FMT_RGBA8 : GX_TRANSFER_FMT_RGB565) |
+                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     GSPGPU_InvalidateDataCache(readback, g::TOP_W * g::TOP_H * 2);
     // everything submitted so far is done: arena and retired textures are free

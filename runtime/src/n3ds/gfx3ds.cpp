@@ -24,10 +24,14 @@ uint64_t game_wait_us = 0;
 
 namespace {
 
-constexpr uint32_t TRANSFER_FLAGS =
-    GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
-    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+// Colour buffers RGB565 (the game draws a 16-bit 565 back buffer: half the colour bandwidth of RGBA8,
+// the same picture); MOTORACER_3DS_RGBA8=1: RGBA8 as before (A/B on hardware). Depth 24-bit, no stencil.
+bool rgba8_targets = false;
+uint32_t transfer_flags() {
+    return GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+           GX_TRANSFER_IN_FORMAT(rgba8_targets ? GX_TRANSFER_FMT_RGBA8 : GX_TRANSFER_FMT_RGB565) |
+           GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+}
 
 bool ready = false, framing = false;
 C3D_RenderTarget *targets[3] = {};
@@ -114,17 +118,19 @@ void init() {
     ready = true;
     gfxInitDefault();
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
-    targets[TOP_LEFT] = C3D_RenderTargetCreate(TOP_H, TOP_W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    targets[TOP_RIGHT] = C3D_RenderTargetCreate(TOP_H, TOP_W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    targets[BOTTOM] = C3D_RenderTargetCreate(BOT_H, BOT_W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    rgba8_targets = getenv("MOTORACER_3DS_RGBA8") != nullptr;
+    const GPU_COLORBUF cf = rgba8_targets ? GPU_RB_RGBA8 : GPU_RB_RGB565;
+    targets[TOP_LEFT] = C3D_RenderTargetCreate(TOP_H, TOP_W, cf, GPU_RB_DEPTH24);
+    targets[TOP_RIGHT] = C3D_RenderTargetCreate(TOP_H, TOP_W, cf, GPU_RB_DEPTH24);
+    targets[BOTTOM] = C3D_RenderTargetCreate(BOT_H, BOT_W, cf, GPU_RB_DEPTH24);
     if (!targets[0] || !targets[1] || !targets[2]) fatal("citro3d: render targets (VRAM) failed");
-    C3D_RenderTargetSetOutput(targets[TOP_LEFT], GFX_TOP, GFX_LEFT, TRANSFER_FLAGS);
-    C3D_RenderTargetSetOutput(targets[TOP_RIGHT], GFX_TOP, GFX_RIGHT, TRANSFER_FLAGS);
-    C3D_RenderTargetSetOutput(targets[BOTTOM], GFX_BOTTOM, GFX_LEFT, TRANSFER_FLAGS);
+    C3D_RenderTargetSetOutput(targets[TOP_LEFT], GFX_TOP, GFX_LEFT, transfer_flags());
+    C3D_RenderTargetSetOutput(targets[TOP_RIGHT], GFX_TOP, GFX_RIGHT, transfer_flags());
+    C3D_RenderTargetSetOutput(targets[BOTTOM], GFX_BOTTOM, GFX_LEFT, transfer_flags());
     // VRAM is not cleared on hardware (MOTORACER_3DS_GARBAGE: magenta, to see what is shown unwritten)
     const u32 fill = getenv("MOTORACER_3DS_GARBAGE") ? 0xFF00FFFFu : 0x000000FFu;
     C3D_FrameBegin(0);
-    for (C3D_RenderTarget *t : targets) C3D_RenderTargetClear(t, C3D_CLEAR_ALL, fill, 0xFFFFFF);
+    for (int s = 0; s < 3; s++) clear(static_cast<Screen>(s), C3D_CLEAR_ALL, fill, 0xFFFFFF);
     C3D_FrameEnd(0);
     for (C3D_RenderTarget *t : targets) t->used = false;
 
@@ -171,6 +177,16 @@ void init() {
 }
 
 C3D_RenderTarget *target(Screen s) { return targets[s]; }
+
+bool targets_rgba8() { return rgba8_targets; }
+
+void clear(Screen s, C3D_ClearBits bits, uint32_t rgba, uint32_t depth) {
+    // memory fills write the buffer's own format: RGBA8 words, or 16-bit 565 values
+    uint32_t v = rgba;
+    if (!rgba8_targets)
+        v = ((rgba >> 27) & 0x1F) << 11 | ((rgba >> 18) & 0x3F) << 5 | ((rgba >> 11) & 0x1F);
+    C3D_RenderTargetClear(targets[s], bits, v, depth);
+}
 
 uint32_t issue() { return ++issued_v; }
 uint32_t issued() { return issued_v; }
@@ -245,10 +261,10 @@ void frame_end() {
 
 bool in_frame() { return framing; }
 
-void draw_on(Screen s, bool clear, uint32_t rgba) {
-    if (clear) {
+void draw_on(Screen s, bool clear_first, uint32_t rgba) {
+    if (clear_first) {
         C3D_FrameSplit(0);   // memory fills run in the GPU queue, after the draws submitted so far
-        C3D_RenderTargetClear(targets[s], C3D_CLEAR_ALL, rgba, 0xFFFFFFu);
+        clear(s, C3D_CLEAR_ALL, rgba, 0xFFFFFFu);
     }
     C3D_FrameDrawOn(targets[s]);
 }
