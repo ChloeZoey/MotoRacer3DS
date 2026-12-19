@@ -307,7 +307,8 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   itself now.
 - No undefined pixels: VRAM targets cleared at start; the top targets cleared (black, depth 1) at the
   start of every presented frame unless a flush already drew into it (the race's own depth-only clear
-  right after is skipped); textures: power-of-two padding replicates the edge texels, fully transparent
+  right after is skipped) — in race frames depth only since 2026-12-19 (overnight; see "GPU queue and
+  per-frame cost" below: the game draws the whole view and clears only depth, as on the PC); textures: power-of-two padding replicates the edge texels, fully transparent
   texels (colour key / alpha 0) take the colour of their nearest visible neighbour (alpha stays 0) so
   bilinear filtering (the 1.5x HUD groups) never blends in the key colour. `MOTORACER_3DS_GARBAGE=1`
   (dev) fills new textures and the targets with magenta first: in Azahar no magenta shows anywhere
@@ -317,7 +318,8 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   arena's vertex base (49152 vertices fit 16-bit indices), so consecutive draws with the same state and
   texture merge into one GPU draw even across vertex batches. ~92% of the remaining breaks are texture
   changes (~400-500 draws per race frame); a texture atlas would be the next step.
-- Textures: converted on first use / change to PICA formats (8-bit paletted -> RGBA8, 4444 -> RGBA4,
+- Textures: converted on first use / change to PICA formats (8-bit paletted -> RGB565 / RGBA5551 when
+  colour-keyed since 2026-12-19, RGBA8 before and with `MOTORACER_3DS_TEX16=0`; 4444 -> RGBA4,
   1555 -> RGBA5551, colour-keyed 565 -> 5551 with alpha 0, 565 as is), power-of-two, Morton-tiled; the
   guest's row y is tiled row y and t = 1 - v (PICA's t = 1 is the first row in memory). Replaced
   textures are freed once the GPU finished the frame they were replaced in.
@@ -430,6 +432,101 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   most of G looks like fixed per-frame cost (clears / display transfers / queue latency), not the race's
   triangles. Unexplained; the next hardware log's per-window GPU average / max will tell more.
 
+### GPU queue and per-frame cost (2026-12-19, overnight, no hardware)
+How the GPU time is measured, and what a frame costs the GPU besides its draws (task: the hw5 "GPU time
+floor" — 6.4-7.8 ms for CPU-drawn menu frames with one quad, 9-12 ms for races, ~3 ms in some loading
+windows with thousands of draws).
+- citro3d keeps its GX queue stopped during a frame: `C3D_FrameSplit` (every command list), memory fills
+  (clears) and the display transfers are only queued, and `C3D_FrameEnd` runs them all. libctru's gxqueue
+  (pinned libctru 2.7.0 / citro3d 1.7.1 sources) hands up to three entries at a time to GSP and each next
+  one from the GSP event thread (core 0, priority 0x1A) on the entry's completion interrupt (P3D command
+  list, PSC0 fill, PPF transfer); the last completion calls citro3d's `onQueueFinish` (the screen swaps).
+- `C3D_GetDrawingTime` (the old "c3d gpu") = from `C3D_FrameEnd`'s queue run to `onQueueFinish`: every
+  entry of the frame back to back, plus a GSP round trip per entry (interrupt -> GSP on the system core ->
+  event -> next entry). No vsync wait is in it (nothing in the queue waits for a vblank). It is a fair
+  "GPU busy" for the whole frame, but it cannot tell clears from draws from transfers. So the GPU work of a
+  CPU-drawn menu frame is: a fill of the top target (colour + depth: 2 x 384 KB, two fill units), the
+  quad, a fill of the bottom target (2 x 300 KB), and two display transfers (VRAM -> FCRAM framebuffers:
+  read 384 + 300 KB, write 288 + 230 KB BGR8), ~6 queue entries — in stereo another fill and transfer.
+  At 6.4-7.8 ms that is a fixed cost of the same order as a race frame's draws; the hardware rate of
+  fills / transfers is not documented well enough to split it by reasoning alone.
+- GPU timeline (`MOTORACER_GPU_STATS=1` or `MOTORACER_PROF=1`), new log line every 5 s:
+  `3ds gpu timeline: N frames | span S ms (max), after frame end A, before B, early wait W | fills F/frame
+  x ms (2nd buffer ...), lists L/frame y ms, transfers T/frame z ms`. GSP event callbacks (PSC0 / PSC1 /
+  PPF / P3D) timestamp every completion; per frame the time from the previous completion (or the queue's
+  first run) to each one is added to its kind, so x / y / z are the fills', command lists' and transfers'
+  shares of the span (each including the GSP gap before it), span = first run -> last completion, A =
+  citro3d's own number (from frame end). With early submission B is how long the frame's entries ran
+  before frame end, W the render thread's wait for them there. The next hardware log answers the floor:
+  menus (fills + transfers only), races (lists per frame and their ms -> the per-draw GPU cost).
+- The queue has 32 entries and libctru panics (svcBreak) when they are full; a frame with many clears
+  (2 entries each) could reach that. `split()` / `clear()` now check (`queue_room`): when an entry would
+  leave fewer than the 4 that `C3D_FrameEnd` adds, the queue is run and emptied mid-frame first.
+- Our wrapper around the queue's callback (`queue_cb`, installed after `C3D_Init` and re-checked each
+  frame) calls citro3d's and records which completion it ran for: a wait for the queue can then also wait
+  for `onQueueFinish` itself (libctru clears `isRunning` just before calling it). The queue is found as the
+  first member of citro3d's internal `__C3D_Context` (citro3d 1.7.1 `internal.h`): re-check on a citro3d
+  update.
+
+Changes (each an A/B switch in env.txt; defaults in brackets):
+- Early submission `MOTORACER_3DS_EARLY` [on: 1 = a command list every 96 draws; N = every N draws;
+  0 = off]: the GPU starts while the render thread is still building the frame. Replay order with it:
+  bottom screen first (small), then the top-left eye with a command list kicked to the GPU every 96 draws,
+  a kick after each eye. `kick()` = `split()` + `gxCmdQueueRun`; once the queue is active, libctru runs
+  every later entry as it is added. Before `C3D_FrameEnd` the render thread waits for the queue to finish
+  and empties it (`queue_drain_midframe`, with the callback wait above): `C3D_FrameEnd` sets the swap
+  flags after queueing the transfers, and a mid-frame `onQueueFinish` in that window would swap a screen
+  before its transfer, or never — the swap-flag race of the earlier notes. The wait costs nothing on the
+  critical path (the transfers would queue behind those entries anyway). Without it citro3d's render
+  thread needs B (command building) + G (GPU) per frame (`C3D_FrameBegin` waits for the previous frame's
+  GPU work before reusing its one command buffer); with it about max(B, G) + the tail (last list +
+  transfers). draw_quad's vertices are flushed at every split now (they may be read before frame end).
+  Off by itself after a render thread hang (`render_thread_hang.txt`), like the render thread.
+  Azahar (no GPU timing): pictures identical, stereo and mono; ~0.5 ms more render-thread time there
+  (Azahar runs the GPU work inside the submitting thread's time).
+- Race frames clear the top targets' depth only `MOTORACER_3DS_RACE_CLEAR` [depth; `colour` = black as
+  well]: the game covers the 3D view itself and only clears depth (the PC build never clears colour
+  either). `MOTORACER_3DS_GARBAGE=1` makes that fill magenta instead: in Azahar no magenta at the race's
+  edges, in stereo, at the start or after the finish — only a few pixels in the finish trophy scene (gaps
+  between the trophy's polygons) and single pixels at polygon seams. Those gaps showed black before; now
+  they show the previous frame's pixel, as on the PC: likely the owner's "lines between geometry in the
+  distance" (hardware check). Saves the colour half of the fill (one of the two fill units).
+- Bottom screen in races: the HUD's gradient background writes colour and the far depth, so the bottom
+  target needs no memory fill `MOTORACER_3DS_BOTTOM_FILL` [0; 1 = fill as before]. Elsewhere it shows
+  black: it is cleared and transferred once, then left alone while it stays black (no transfer, no swap:
+  the displayed buffer keeps the black picture) `MOTORACER_3DS_BOTTOM_SKIP` [1; 0 = every frame]; an
+  applet (HOME Menu, keyboard) resets that. Saves a fill and a transfer per menu frame.
+- 8-bit paletted textures as RGB565 / RGBA5551 `MOTORACER_3DS_TEX16` [1; 0 = RGBA8]: half the memory
+  and texture bandwidth; the game draws a 16-bit 565 picture anyway (Azahar screenshots: no visible
+  difference).
+- Textures in VRAM `MOTORACER_3DS_TEX_VRAM` [1; 0 = linear memory]: the PICA samples VRAM much faster
+  than FCRAM, which the four CPU cores share. The CPU cannot write VRAM (citro3d's own comment; its
+  `C3D_TexLoadImage` uses a GX texture copy too): the conversion stays in linear memory as a staging copy,
+  the frame that first uses it carries the upload (`Frame::uploads`), and its replay queues a GX texture
+  copy before any draw (`copy_to_vram`); the staging copy is freed when that frame's ticket is done, the
+  VRAM block like the texture (`C3D_TexDelete` frees by address). VRAM free after the targets: 3.95 MB;
+  a texture goes to VRAM only with 256 KB left after it, else linear memory as before. Race: linear free
+  25.8 -> 29.1 MB (Azahar).
+- Framebuffers (dev A/Bs, default off): `MOTORACER_3DS_FB565=1` RGB565 framebuffers (transfers write a
+  third less; the game's own 16-bit look, but the RGBA8 targets' smooth gradients get 565 banding);
+  `MOTORACER_3DS_VRAM_FB=1` framebuffers in VRAM (transfers VRAM -> VRAM; ~1.6 MB of VRAM less for
+  textures; how the HOME Menu / keyboard applets treat VRAM framebuffers is untested).
+- Not done: RGB565 colour targets (the frame-1 hang on hardware was RGB565 + D24). Unproven suspect:
+  a 16-bit colour buffer with a 24-bit depth buffer (the usual pairs are RGBA8 + D24S8 and RGB565 +
+  D16); alignment is less likely (citro3d allocates and sizes the targets itself). D16 would need the HUD
+  depths re-spaced (0 and 1/65536 are 1 apart in 16 bits). ETC1: runtime encoding
+  costs loading time, and colour keys need ETC1A4 (8 bpp: no gain over 16-bit). A texture atlas: wait for
+  the timeline's per-draw cost. Reusing the left eye's command list for the right eye: with early
+  submission the GPU, not command building, is the stereo limit.
+
+Old 3DS (Azahar `is_new_3ds=false`, the owner's qt-config.ini backed up and restored byte-identically
+around the run): boots, menus, races, sync replay on the game thread, early submission on. Azahar gives
+the .3dsx a 96 MB region and does not slow the CPU to 268 MHz, so its fps says nothing; memory in a race:
+malloc 23.4 MB, linear 11.4 MB used (command buffer 2 MB, three 2 MB vertex arenas, framebuffers 1.6 MB,
+upload textures 1.5 MB; race textures in VRAM). A real old 3DS (64 MB: ~56 MB left -> 36 MB app heap +
+20 MB linear) fits with room. Speed there: CPU-bound, ~3x the New 3DS per frame (268 vs 804 MHz, no L2),
+replay included: expect ~20 fps races.
+
 ### Open (graphics)
 - Hardware: the render thread, the cache flushes (garbage fix), RGB565 targets and the new stereo are
   unconfirmed on a console. If stereo races are GPU-bound there (GPU 5.5-11 ms per eye in mono): fewer
@@ -437,7 +534,10 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   in a separate uniform, replay the raw commands for the right eye).
 - The render thread's replay in stereo is ~15 ms (Azahar time) of core 2's 16.7 ms frame: the command
   list reuse above would halve it.
-- `sync_to_cpu` downloads (mixed CPU / GPU menu frames) not visually verified; old 3DS untested.
+- `sync_to_cpu` downloads (mixed CPU / GPU menu frames) not visually verified; old 3DS only in Azahar.
+- Hardware (2026-12-19 overnight build): the GPU timeline numbers; early submission, VRAM textures,
+  16-bit paletted textures, the depth-only race clear (and whether the distant lines are gone), the
+  bottom screen without fills; the A/Bs listed above.
 - `MOTORACER_3DS_CULL_FLIP` (dev) flips the cull mapping if a model is seen inside out.
 
 ## CPU speed (2026-12-19)
@@ -476,9 +576,8 @@ hardware logs, instruction-count changes by Azahar.
   (worse for the 16 KB I-cache). The natives' VFP loops already compile well at -O2 in ARM mode
   (ARMv6K has no Thumb-2; devkitARM's default is ARM).
 - Render thread default on New 3DS (see Graphics / Pipeline): moves the replay (~5 ms with its waits)
-  off the game thread. Next ideas, not done: submit the command lists while recording (run the GX queue
-  during the frame, so the GPU draws the top screen while the CPU builds the bottom one: B and G overlap
-  instead of adding; needs care with citro3d's onQueueFinish swap flags), fewer draws (texture atlas:
+  off the game thread. Next ideas: submitting the command lists while recording is done (2026-12-19,
+  early submission, see "GPU queue and per-frame cost"); not done: fewer draws (texture atlas:
   ~92% of draw breaks are texture changes), draw-only frames replaying the previous command list with
   interpolated transforms (complex: the game's transform and clip run per draw).
 - Next: a hardware log of this build (the step / draw split); a `MOTORACER_PROF_FUNCS` build on
