@@ -110,6 +110,29 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   preset uses Y. Works on old 3DS (no ZL / ZR / C-stick needed). `MOTORACER_INPUT_LOG=1` logs
   `controller: rear view on / off (Y -> Tab)`. Verified in Azahar (`MOTORACER_FAKE_HID=55000 +Y 15000
   -Y` with the race autokeys): looking back at the start banner while held, the bike's back view after.
+- Typed text (owner report: the record entry after a race had no proper way to type letters): the 3DS
+  software keyboard applet (libctru swkbd, `n3ds::text_input` in `sdl_3ds.cpp`; the logic in
+  `host_window.cpp`, "system keyboard"). Two screens take typed text:
+  - record page 9 (TOP 5 after a solo race, `game::initials_entry_active`): opens by itself 0.7 s after
+    the page starts wanting initials (none typed yet); Y opens it again; cancel leaves the D-pad picker
+    (up / down letter, right / A keep, left / B delete, Start confirm). Up to 3, A-Z 0-9, sent as
+    WM_CHAR (Backspaces for any already typed, the letters, Enter), 60 ms apart;
+  - startup ENTER YOUR NAME, page 15 (per frame `0x487bb0`): the game's own letter grid works with the
+    D-pad and A; Y opens the keyboard with the current name (`0x5f6518`, length `0x5f1a44`, at most 8:
+    `0x487a73`; the grid has A-Z only). Sent as WM_KEYDOWN / UP 50 ms apart: Backspaces (length + 1),
+    the letters, Enter.
+  The text is upper-cased and filtered to what the screen takes. The applet takes the GPU and both
+  screens: it is called on the game thread from the message pump (`controller_tick`), after
+  `n3ds_gfx::drain()` (render thread idle), and only when `n3ds_gfx::in_frame()` is false (else retried
+  at the next pump). citro3d's and ndsp's APT hooks handle the GPU state and sound around it, as for the
+  HOME Menu. Graphics backend: if anything it caches outside citro3d is lost across a library applet,
+  it needs re-setting on resume (`state_dirty()` is not called from here: it is the render side's).
+  `MOTORACER_SWKBD_TEXT=<text>` (dev) returns that text without the applet (`!CANCEL` = cancelled):
+  scripted input cannot type into the applet. `MOTORACER_INPUT_LOG=1` also logs the menu pages
+  (`menu: page N`). Verified in Azahar with the dev text: name screen "Moto r8cer!" -> "MOTORCER",
+  Enter, main menu; record page (row 1 marked by a temporary harness after a 1-lap warped race) "ab1!" ->
+  initials AB1 shown in row 1. The applet itself (dialog, OK / cancel, return to the game with the
+  picture intact) only on hardware / by hand in Azahar.
 - Touch screen: unused for now (the bottom screen is the graphics backend's: race HUD). A later option:
   taps as mouse clicks in the 640x480 menus once the backend says where the menu is drawn.
 - `MOTORACER_FAKE_HID` (dev, env.txt): a script of 3DS button presses replacing the real HID state

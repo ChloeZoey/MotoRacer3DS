@@ -6,9 +6,17 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
 
 #include "game/game_hooks.h"
+
+#ifdef __3DS__
+namespace n3ds {   // sdl_3ds.cpp: the system software keyboard
+enum class TextInput { Ok, Cancelled, Busy };
+TextInput text_input(const char *hint, const std::string &initial, int max_chars, std::string &out);
+}
+#endif
 #include "runtime.h"
 #include "game/settings.h"
 #include "user32.h"
@@ -300,6 +308,7 @@ void nav(uint32_t vk, bool down, bool always = false) {
 // keeps it, left or B deletes, Start (or A with no letter pending) confirms. The game keeps only the
 // last WM_CHAR it received, so characters are queued and sent 60 ms apart.
 namespace {
+void system_keyboard_request(bool initials);
 const char kInitialChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 int initial_pending = -1;            // index into kInitialChars of the letter being chosen
 std::string char_queue;
@@ -340,6 +349,7 @@ bool initials_event(const SDL_Event &e) {
         initial_pending = -1;
         queue_char(0x0D);
         break;
+    case SDL_GAMEPAD_BUTTON_NORTH: system_keyboard_request(true); break;
     default: break;
     }
     return true;
@@ -353,6 +363,96 @@ void send_queued_chars() {
     if (main_window) post_message(main_window, WM_CHAR, static_cast<uint8_t>(char_queue[0]), 1);
     char_queue.erase(0, 1);
 }
+// ---------- system keyboard (3DS) ----------
+// The 3DS has no keyboard: its software keyboard applet types for the game. On the record page (9) it
+// opens by itself once initials are wanted (after kAutoOpenMs, so the page is seen first); Y opens it
+// again (cancel leaves the D-pad picker above). On the startup ENTER YOUR NAME screen (15, its own
+// letter grid works with the D-pad and A) Y opens it with the current name. The text, upper-cased and
+// filtered to what the screen takes (name: A-Z, 8; initials: A-Z 0-9, 3), replaces what was there:
+// Backspaces, the characters, then Enter (initials as WM_CHAR, the name screen as WM_KEYDOWN / UP),
+// paced like the gamepad picker's characters. Elsewhere this does nothing.
+#ifdef __3DS__
+enum class KbdFor { None, Name, Initials };
+KbdFor kbd_request = KbdFor::None;
+bool initials_were_active = false;
+uint64_t initials_since = 0;
+constexpr uint64_t kAutoOpenMs = 700;
+struct KeyStep { uint32_t vk; bool down; };
+std::deque<KeyStep> key_steps;   // the name screen's keys, one step per kKeyStepMs
+uint64_t key_step_next = 0;
+constexpr uint64_t kKeyStepMs = 50;
+
+uint32_t letter_scancode(char c) { return pc_scancode(static_cast<SDL_Scancode>(SDL_SCANCODE_A + (c - 'A'))); }
+
+void system_keyboard_request(bool initials) {
+    if (initials ? !game::initials_entry_active() : !game::name_entry_active()) return;
+    kbd_request = initials ? KbdFor::Initials : KbdFor::Name;
+}
+
+std::string keep_chars(const std::string &in, bool digits, size_t max) {
+    std::string out;
+    for (char ch : in) {
+        const char c = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
+        if ((c >= 'A' && c <= 'Z') || (digits && c >= '0' && c <= '9')) out.push_back(c);
+        if (out.size() == max) break;
+    }
+    return out;
+}
+
+void system_keyboard_tick() {
+    const uint64_t now = SDL_GetTicks();
+    // the name screen's queued keys
+    if (!key_steps.empty() && now >= key_step_next) {
+        if (!game::name_entry_active()) key_steps.clear();
+        else {
+            const KeyStep k = key_steps.front();
+            key_steps.pop_front();
+            const uint32_t sc = k.vk == 0x08 ? 0x0E : k.vk == VK_RETURN_ ? 0x1C : letter_scancode(static_cast<char>(k.vk));
+            if (k.vk == VK_RETURN_ && k.down) log("controller: name screen holds \"%s\", Enter\n", game::name_text().c_str());
+            inject_key(k.vk, sc, k.down);
+            key_step_next = now + kKeyStepMs;
+        }
+    }
+    // the record page: open once by itself when initials are wanted
+    const bool initials = game::initials_entry_active();
+    if (initials && !initials_were_active) initials_since = now;
+    if (!initials) initials_since = 0;
+    initials_were_active = initials;
+    if (initials && initials_since && now - initials_since > kAutoOpenMs) {
+        initials_since = 0;
+        if (game::initials_count() == 0 && char_queue.empty()) kbd_request = KbdFor::Initials;
+    }
+    if (kbd_request == KbdFor::None || !char_queue.empty() || !key_steps.empty()) return;
+    const bool for_initials = kbd_request == KbdFor::Initials;
+    if (for_initials ? !initials : !game::name_entry_active()) { kbd_request = KbdFor::None; return; }
+    const int max = for_initials ? game::kInitialsMax : game::kNameMax;
+    const std::string current = for_initials ? std::string() : game::name_text();
+    std::string text;
+    const auto r = n3ds::text_input(for_initials ? "Initials for the record (A-Z, 0-9)" : "Your name (A-Z)", current, max, text);
+    if (r == n3ds::TextInput::Busy) return;   // a frame is open: at the next pump
+    kbd_request = KbdFor::None;
+    initial_pending = -1;
+    if (r != n3ds::TextInput::Ok) return;
+    text = keep_chars(text, for_initials, static_cast<size_t>(max));
+    log("controller: system keyboard -> %s \"%s\"\n", for_initials ? "initials" : "name", text.c_str());
+    if (text.empty()) return;
+    if (for_initials) {
+        for (int i = game::initials_count(); i > 0; i--) queue_char(0x08);
+        for (char c : text) queue_char(c);
+        queue_char(0x0D);
+    } else {
+        auto tap = [](uint32_t vk) { key_steps.push_back({vk, true}); key_steps.push_back({vk, false}); };
+        for (size_t i = current.size() + 1; i > 0; i--) tap(0x08);   // one more: the length may lag
+        for (char c : text) tap(static_cast<uint32_t>(c));
+        tap(VK_RETURN_);
+        key_step_next = now;
+    }
+}
+#else
+void system_keyboard_request(bool) {}
+void system_keyboard_tick() {}
+#endif
+
 // B / Start send Escape, but Escape on the main menu (page 3) quits the game at once, without asking:
 // players pressing B to go back closed the game (GitHub issue #15). There the pad does nothing; the
 // menu's Exit button and the keyboard's Escape still quit.
@@ -378,6 +478,7 @@ void controller_event(const SDL_Event &e) {
     if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) {
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        if (down && game::name_entry_active()) { system_keyboard_request(false); return; }
         if (!down || game::rear_view_button()) {
             static const bool log_input = getenv("MOTORACER_INPUT_LOG") != nullptr;
             if (log_input && down != nav_down[VK_TAB_]) log("controller: rear view %s (Y -> Tab)\n", down ? "on" : "off");
@@ -483,7 +584,7 @@ void autokeys_tick() {
     if (tok[0] == '+' || tok[0] == '-') { mode = tok[0]; tok.erase(0, 1); }
     static const std::pair<const char *, uint32_t> names[] = {
         {"ENTER", VK_RETURN_}, {"ESC", VK_ESCAPE_}, {"UP", VK_UP_}, {"DOWN", VK_DOWN_},
-        {"LEFT", VK_LEFT_},    {"RIGHT", VK_RIGHT_}, {"SPACE", 0x20}, {"SHIFT", 0x10}, {"CTRL", 0x11}};
+        {"LEFT", VK_LEFT_},    {"RIGHT", VK_RIGHT_}, {"SPACE", 0x20}, {"BACKSPACE", 0x08}, {"SHIFT", 0x10}, {"CTRL", 0x11}};
     uint32_t vk = tok.size() == 1 ? static_cast<uint32_t>(toupper(tok[0])) : 0;
     if (tok.size() >= 2 && tok[0] == 'F' && isdigit(static_cast<unsigned char>(tok[1]))) {
         int n = atoi(tok.c_str() + 1);
@@ -502,6 +603,7 @@ void autokeys_tick() {
 void controller_tick() {
     autokeys_tick();
     send_queued_chars();
+    system_keyboard_tick();
     if (!held_vk || !nav_down[held_vk]) return;
     uint64_t now = SDL_GetTicks();
     if (now - held_since > 400 && now - last_repeat > 120) {

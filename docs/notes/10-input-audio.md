@@ -145,6 +145,8 @@ Owner played through menus (mouse + keyboard) and a race (keyboard): sound effec
   TOP 5 (Cross typed Enter as a character, the D-pad cycled letters). Now initials mode needs a row being
   entered (`0x5401c4` ≠ 0) and fewer than 3 initials (`0x540070` < 3); otherwise the normal menu mapping
   applies (D-pad to Continue, Cross). Affected desktop gamepads the same way.
+- 3DS: the system software keyboard types the initials (opens by itself on page 9) and the startup
+  name (Y on page 15); see docs/notes/30-3ds-port.md, Input. `MOTORACER_AUTOKEYS` knows `BACKSPACE`.
 - `MOTORACER_AUTOKEYS` `PAD:A|B|X|Y|UP|DOWN|LEFT|RIGHT|START|BACK|LB|RB` taps a gamepad button as an
   event (the runtime's menu mapping; the game's own joystick polling still reads the device), and a
   `nav: key … skipped (game reads the pad)` line shows when the menu mapping holds back. PSP E2E with pad

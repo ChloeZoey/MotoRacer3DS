@@ -495,6 +495,18 @@ bool initials_entry_active() {
 
 int initials_count() { return static_cast<int>(RD32(0x540070)); }
 
+// Startup ENTER YOUR NAME screen: page 15 (per frame 0x487bb0). Letters come from WM_KEYDOWN (A..Z,
+// also its own letter grid), Backspace deletes, Enter confirms; the name is at 0x5f6518, its length at
+// 0x5f1a44 (at most 8: 0x487a73 takes a letter while it is 7 or less).
+constexpr uint32_t NAME_TEXT = 0x5f6518, NAME_LEN = 0x5f1a44;
+bool name_entry_active() { return menu_page() == 15; }
+std::string name_text() {
+    uint32_t n = std::min<uint32_t>(RD32(NAME_LEN), kNameMax);
+    std::string s;
+    for (uint32_t i = 0; i < n && M[NAME_TEXT + i]; i++) s.push_back(static_cast<char>(M[NAME_TEXT + i]));
+    return s;
+}
+
 int menu_page() {
     uint32_t pages = RD32(0x4dc0c4);
     return pages ? static_cast<int>(RD32(pages + 0x3c)) : -1;
@@ -544,6 +556,11 @@ extern "C" void __gcov_dump(void);
 #endif
 
 void frame_tick() {
+    {   // MOTORACER_INPUT_LOG: the menu pages the player goes through (for the controller mappings)
+        static const bool log_input = getenv("MOTORACER_INPUT_LOG") != nullptr;
+        static int page = -2;
+        if (log_input && menu_page() != page) page = menu_page(), log("menu: page %d\n", page);
+    }
     // The transformed-vertex pool has no limit check in the game (RECOMP_VERTEX_POOL, GitHub issue #14):
     // say so once if a frame comes near the end of the recomp's larger pool.
     {

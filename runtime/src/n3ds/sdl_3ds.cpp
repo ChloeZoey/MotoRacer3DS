@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "runtime.h"
+#include "n3ds/gfx3ds.h"
 
 namespace n3ds { void audio_report(); void log_memory(const char *when); }
 
@@ -720,4 +721,42 @@ bool SDL_SaveBMP(SDL_Surface *s, const char *file) {   // 24-bit bottom-up BMP
 }
 
 }  // extern "C"
+
+// System software keyboard (swkbd applet) for the game's text entry (host_window.cpp, "system
+// keyboard"). Called on the game thread between frames. The applet takes the GPU and both screens
+// while it runs, so the render thread must be idle and no citro3d frame open: drain() first, and
+// "busy" (try again at the next pump) if a frame is still open. citro3d's and ndsp's own APT hooks
+// handle the GPU state and the sound around the applet, as for the HOME Menu.
+// MOTORACER_SWKBD_TEXT (dev): returns that text without the applet (scripted tests cannot type into
+// it); "MOTORACER_SWKBD_TEXT=!CANCEL" acts as a cancelled keyboard.
+namespace n3ds {
+enum class TextInput { Ok, Cancelled, Busy };
+TextInput text_input(const char *hint, const std::string &initial, int max_chars, std::string &out) {
+    if (const char *fake = getenv("MOTORACER_SWKBD_TEXT")) {
+        rt::log("swkbd: dev text \"%s\" (no applet)\n", fake);
+        if (!strcmp(fake, "!CANCEL")) return TextInput::Cancelled;
+        out = fake;
+        return TextInput::Ok;
+    }
+    n3ds_gfx::drain();
+    if (n3ds_gfx::in_frame()) return TextInput::Busy;
+    SwkbdState kbd;
+    swkbdInit(&kbd, SWKBD_TYPE_QWERTY, 2, max_chars);
+    swkbdSetHintText(&kbd, hint);
+    swkbdSetInitialText(&kbd, initial.c_str());
+    swkbdSetValidation(&kbd, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    swkbdSetFeatures(&kbd, SWKBD_FIXED_WIDTH);
+    std::vector<char> buf(static_cast<size_t>(max_chars) * 4 + 1);
+    rt::log("swkbd: open (%s, up to %d)\n", hint, max_chars);
+    const SwkbdButton b = swkbdInputText(&kbd, buf.data(), buf.size());
+    if (b != SWKBD_BUTTON_CONFIRM) {
+        rt::log("swkbd: closed without text (button %d, result %d)\n", static_cast<int>(b),
+                static_cast<int>(swkbdGetResult(&kbd)));
+        return TextInput::Cancelled;
+    }
+    out = buf.data();
+    rt::log("swkbd: \"%s\"\n", out.c_str());
+    return TextInput::Ok;
+}
+}  // namespace n3ds
 #endif

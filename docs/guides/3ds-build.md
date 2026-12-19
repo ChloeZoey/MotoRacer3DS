@@ -68,8 +68,12 @@ versions, checksum-verified — into `build/cia-tools`.)
 | HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |
 
 The race buttons can be changed in the game's own Options › Controls (the 3DS layout is only set over
-the game's factory bindings). Initials on the record page: D-pad up / down picks a letter, right or A
-keeps it, left or B deletes, Start confirms.
+the game's factory bindings).
+
+Typing: when a race earns a place in the TOP 5, the 3DS keyboard opens for your initials (up to 3
+letters or digits); Y opens it again, and without it the D-pad works too (up / down picks a letter,
+right or A keeps it, left or B deletes, Start confirms). On the ENTER YOUR NAME screen at the start,
+pick letters with the D-pad and A, or press Y to type the name (up to 8 letters) on the keyboard.
 
 ## What the script does
 1. Checks for podman or docker (or the devkitPro in `DEVKITPRO`) and builds the toolchain image from
