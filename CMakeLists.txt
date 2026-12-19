@@ -234,7 +234,13 @@ else()
 endif()
 # Play Link (docs/notes/31-link-multiplayer.md): the game's DirectPlay multiplayer on the runtime's own
 # session layer, over UDP on the local network (Linux / macOS) or the 3DS's local wireless.
-option(MOTORACER_LINK "Play Link multiplayer (DirectPlay over UDP / 3DS local wireless)" OFF)
+# On by default for the 3DS: nothing of it runs until Play Link is chosen (same race fps and heap use;
+# +74 KB of code), and the session page / lobby work with the D-pad (menu_nav.cpp).
+set(_link_default OFF)
+if(NINTENDO_3DS)
+  set(_link_default ON)
+endif()
+option(MOTORACER_LINK "Play Link multiplayer (DirectPlay over UDP / 3DS local wireless)" ${_link_default})
 if(MOTORACER_LINK)
   set(_net runtime/src/net)
   if(NINTENDO_3DS)
