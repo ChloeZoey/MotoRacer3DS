@@ -63,6 +63,8 @@ STDCALL(WINSPOOL, OpenPrinterA, 3) { return 0; }
 STDCALL(WINSPOOL, DocumentPropertiesA, 6) { return 0xFFFFFFFF; }
 STDCALL(WINSPOOL, ClosePrinter, 1) { return 1; }
 
-// ---------- DPLAYX: multiplayer is stubbed (decision D3) ----------
+// ---------- DPLAYX: multiplayer is stubbed (decision D3) unless Play Link is built in ----------
+#ifndef MOTORACER_LINK   // runtime/src/net/dplay.cpp (docs/notes/31-link-multiplayer.md)
 STDCALL(DPLAYX, ord1, 3) { log("DirectPlayCreate -> unavailable\n"); return 0x80004005; }   // E_FAIL
 STDCALL(DPLAYX, ord2, 2) { log("DirectPlayEnumerate -> none\n"); return 0; }
+#endif
