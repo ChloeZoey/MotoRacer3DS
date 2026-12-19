@@ -809,7 +809,9 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     uint16_t *idx = g::alloc_indices(3 * ntri);
     if (!idx) return;
     Cmd c;
-    c.verts = batch;
+    TLVertex *const vb = g::vertex_base();
+    const uint32_t rel = static_cast<uint32_t>(batch - vb);   // the batch within the arena's vertex region
+    c.verts = vb;
     c.idx = idx;
     c.count = 3 * ntri;
     c.tex = texture ? texture_for(texture) : nullptr;
@@ -828,6 +830,11 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     s.min = rs[RS_TEXTUREMIN] >= 2;
     s.clamp = rs[RS_TEXTUREADDRESS] == 3;
     s.ckey = rs[RS_COLORKEYENABLE] && c.tex && c.tex->keyed;
+    // states without effect compare equal (more draws merge)
+    if (!s.zen) s.zwrite = s.zfunc = 0;
+    if (!s.blend) s.src = s.dst = 0;
+    if (!s.atest) s.aref = 0;
+    if (!c.tex) s.tmb = s.mag = s.min = s.clamp = 0;
     // indices (relative to the batch) and the HUD test: every vertex at depth 0 or 1/65536
     bool hud = true, screen = true;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
@@ -835,7 +842,7 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     for (uint32_t t = 0; t < 3 * ntri; t++) {
         uint32_t i = base + indices[t];
         if (indices[t] >= nverts || i >= lim) i = 0;
-        idx[t] = static_cast<uint16_t>(i);
+        idx[t] = static_cast<uint16_t>(rel + i);
         if (hud) {
             const TLVertex &v = batch[i];
             if (v.sz != 0.f && std::fabs(v.sz - 1.f / 65536.f) > 1e-9f) {
@@ -850,6 +857,24 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     c.hud = hud;
     c.screen = hud && screen;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
+    if (!hud && !cmds.empty()) {
+        // the same state, texture and vertices right after the previous draw: one GPU draw (the game
+        // issues many small ones; citro3d's per-draw cost is what limits the frame rate)
+        Cmd &p = cmds.back();
+        if (p.kind == Cmd::Draw && !p.hud && p.verts == c.verts && p.tex == c.tex && p.idx + p.count == c.idx &&
+            p.st == c.st) {
+            p.count += c.count;
+            g::stats.merged++;
+            return;
+        }
+        static const bool why = getenv("MOTORACER_3DS_MERGE_LOG") != nullptr;
+        if (why && p.kind == Cmd::Draw && !p.hud) {
+            static uint32_t n[4];
+            n[p.tex != c.tex ? 0 : !(p.st == c.st) ? 1 : p.idx + p.count != c.idx ? 2 : 3]++;
+            if ((n[0] + n[1] + n[2] + n[3]) % 20000 == 0)
+                rt::log("3ds merge: breaks tex %u state %u idx %u other %u\n", n[0], n[1], n[2], n[3]);
+        }
+    }
     cmds.push_back(c);
 }
 

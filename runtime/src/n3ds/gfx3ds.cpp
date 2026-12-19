@@ -101,7 +101,12 @@ C3D_RenderTarget *target(Screen s) { return targets[s]; }
 void frame_begin(bool sync) {
     init();
     if (framing) return;
-    C3D_FrameBegin(sync ? C3D_FRAME_SYNCDRAW : 0);
+    // Vsync pacing only when ahead of the display: a frame that took longer than a refresh goes out at
+    // once (C3D_FRAME_SYNCDRAW would always wait for the next vblank, turning 25 fps into 20).
+    static u32 last_vblank = 0;
+    if (sync && C3D_FrameCounter(0) == last_vblank) C3D_FrameSync();
+    if (sync) last_vblank = C3D_FrameCounter(0);
+    C3D_FrameBegin(0);
     framing = true;
     cur_map_set = cur_eye_set = cur_texm_set = false;
 }
@@ -137,6 +142,11 @@ dx::gpu::TLVertex *alloc_vertices(uint32_t n) {
     a.vtx += bytes;
     return p;
 }
+
+// The current arena's vertex region: all of it is addressable by 16-bit indices (49152 vertices), so
+// every draw of a frame can use it as the one vertex buffer (draws merge across vertex batches).
+dx::gpu::TLVertex *vertex_base() { return reinterpret_cast<dx::gpu::TLVertex *>(arenas[cur_arena].base); }
+static_assert(ARENA_VTX / sizeof(dx::gpu::TLVertex) <= 65536, "vertex arena beyond 16-bit indices");
 
 uint16_t *alloc_indices(uint32_t n) {
     Arena &a = arenas[cur_arena];
@@ -266,9 +276,9 @@ void stats_tick() {
     const double secs = static_cast<double>(now - last) / 1000.0;
     last = now;
     (void)frames_at;
-    log("3ds gpu: %.1f fps | draws %u tris %u clears %u flushes %u texconv %u | present cpu %.2f ms/frame, "
+    log("3ds gpu: %.1f fps | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | present cpu %.2f ms/frame, "
         "c3d cpu %.2f ms gpu %.2f ms | linear free %u KB\n",
-        stats.frames / secs, stats.draws, stats.tris, stats.clears, stats.flushes, stats.tex_converts,
+        stats.frames / secs, stats.draws, stats.merged, stats.tris, stats.clears, stats.flushes, stats.tex_converts,
         stats.frames ? stats.cpu_present_us / 1000.0 / stats.frames : 0.0, C3D_GetProcessingTime(),
         C3D_GetDrawingTime(), static_cast<unsigned>(linearSpaceFree() >> 10));
     stats = Stats{};

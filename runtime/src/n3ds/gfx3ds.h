@@ -36,6 +36,7 @@ void hide_targets();
 // Vertex / index arena of the frame being recorded (linear memory).
 dx::gpu::TLVertex *alloc_vertices(uint32_t n);   // nullptr when full
 uint16_t *alloc_indices(uint32_t n);
+dx::gpu::TLVertex *vertex_base();
 void arena_flip();                                 // after a frame's GPU work was submitted
 void arena_reset_current();                        // reuse the current arena (after a synchronous flush)
 
@@ -71,7 +72,7 @@ extern bool cpu_frame_presented;   // set by the CPU-frame presenter (the race H
 
 // Profiling / stats
 struct Stats {
-    uint32_t frames, draws, tris, tex_converts, flushes, clears;
+    uint32_t frames, draws, tris, tex_converts, flushes, clears, merged;
     uint64_t cpu_present_us;
 };
 extern Stats stats;
