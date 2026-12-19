@@ -23,6 +23,7 @@
 #include "host/host_video.h"
 #include "runtime.h"
 #include "gfx3ds.h"
+#include "race_map.h"
 
 namespace dx::gpu {
 
@@ -370,6 +371,7 @@ struct Frame {
     float conv = 0.f, gamma = 1.f, kx = 1.f, flat = 0.f;   // screen plane sz, depth curve, overscan, flat picture depth
     uint32_t ticket = 0;
     std::vector<VramUpload> uploads;   // textures to copy into VRAM before the draws
+    n3ds_map::Snap map;       // race: the track map behind the bottom-screen HUD (race_map.cpp)
 };
 Frame frames[2];       // posted to the render thread, in turn (one queued while the other replays)
 int frame_slot = 0;
@@ -912,6 +914,7 @@ void bottom_screen(const Frame &f) {
     g::set_screen_map(g::BOTTOM, 1.f, 0.f, 0.f, false);
     const uint32_t t = 0xFF203048u, b = 0xFF080C14u;   // dark blue-grey gradient (ARGB)
     g::draw_quad(0, 0, g::BOT_W, g::BOT_H, t, t, b, b, nullptr, 0, 0, 1, 1, 0.f, true);
+    n3ds_map::draw(f.map);   // the track map: over the gradient, under the HUD
     replay(f, g::BOTTOM, Pass::Bottom, 0.f);
     g::note_bottom(false);
 }
@@ -1017,6 +1020,8 @@ void render(bool present, bool race) {
     f->flat = g::stereo_flat_depth();
     // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
+    if (present && race) n3ds_map::snapshot(f->map);   // its dots go into the arena flushed below
+    else f->map = n3ds_map::Snap{};
     f->ticket = g::issue();
     f->uploads.swap(vram_pending);
     vram_pending.clear();
