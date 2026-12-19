@@ -866,12 +866,15 @@ void replay_frame(Frame &f) {
     }
     // every pixel shown is written each frame (VRAM is not cleared on hardware; the stereo shift and
     // the 4:3 pictures leave parts of the target undrawn by the game)
-    g::draw_on(g::TOP_LEFT, f.clear_first, 0x000000FF);
+    // race: depth only (see g::race_depth_only); MOTORACER_3DS_GARBAGE: magenta, to see what the game leaves undrawn
+    const bool keep_colour = f.race && g::race_depth_only() && !garbage_fill();
+    const uint32_t fill = f.race && g::race_depth_only() && garbage_fill() ? 0xFF00FFFFu : 0x000000FFu;
+    g::draw_on(g::TOP_LEFT, f.clear_first, fill, !keep_colour);
     replay(f, g::TOP_LEFT, Pass::Top, f.stereo ? -0.5f * f.sep : 0.f);
     if (f.present) bars(f, g::TOP_LEFT);
     if (f.stereo) {
         g::kick();
-        g::draw_on(g::TOP_RIGHT, true, 0x000000FF);
+        g::draw_on(g::TOP_RIGHT, true, fill, !keep_colour);
         replay(f, g::TOP_RIGHT, Pass::Top, 0.5f * f.sep);
         bars(f, g::TOP_RIGHT);
     }

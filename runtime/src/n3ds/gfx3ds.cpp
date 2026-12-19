@@ -647,10 +647,10 @@ void frame_end() {
 
 bool in_frame() { return framing; }
 
-void draw_on(Screen s, bool clear_first, uint32_t rgba) {
+void draw_on(Screen s, bool clear_first, uint32_t rgba, bool colour) {
     if (clear_first) {
         split();   // memory fills run in the GPU queue, after the draws submitted so far
-        clear(s, C3D_CLEAR_ALL, rgba, 0xFFFFFFu);
+        clear(s, colour ? C3D_CLEAR_ALL : C3D_CLEAR_DEPTH, rgba, 0xFFFFFFu);
     }
     C3D_FrameDrawOn(targets[s]);
     // Scissor = the whole target. In stereo the overscan and the eye shift put vertices past the screen's
@@ -861,6 +861,13 @@ bool bottom_skip_black() {
     return on && bottom_black;
 }
 void note_bottom(bool black) { bottom_black = black; }
+bool race_depth_only() {
+    static const bool on = [] {
+        const char *e = getenv("MOTORACER_3DS_RACE_CLEAR");
+        return !(e && (*e == 'c' || *e == 'C'));
+    }();
+    return on;
+}
 bool bottom_fill() {
     static const bool on = getenv("MOTORACER_3DS_BOTTOM_FILL") && *getenv("MOTORACER_3DS_BOTTOM_FILL") != '0';
     return on;

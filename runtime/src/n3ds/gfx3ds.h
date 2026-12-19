@@ -57,7 +57,7 @@ void kick();
 int early_chunk();
 bool in_frame();
 // Start drawing on a screen target; `clear`: fill colour (0xRRGGBBAA) and depth first.
-void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF);
+void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF, bool colour = true);   // colour false: depth only
 // An empty frame that is not shown (for flushes): the targets drawn on are not transferred.
 void hide_targets();
 
@@ -113,6 +113,10 @@ void note_bottom(bool black);
 // Race frames: the bottom's gradient background writes colour and far depth instead of a memory fill
 // first; MOTORACER_3DS_BOTTOM_FILL=1 fills it as well (A/B).
 bool bottom_fill();
+// Race frames: the top targets' clear fills depth only (the game draws the whole 3D view itself and
+// clears only depth; seams between polygons then show the previous frame instead of black);
+// MOTORACER_3DS_RACE_CLEAR=colour fills black as well (A/B).
+bool race_depth_only();
 // After a system applet (software keyboard) ran between frames: forget cached GPU / display state.
 void after_applet();
 
