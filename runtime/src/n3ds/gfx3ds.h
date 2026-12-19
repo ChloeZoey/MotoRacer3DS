@@ -97,6 +97,8 @@ float stereo_flat_depth();
 // Stereo: the 3D slider (0..1) read once per presented frame.
 float slider();
 void set_stereo(bool on);                           // top screen 3D mode for the next frames
+// After a system applet (software keyboard) ran between frames: forget cached GPU / display state.
+void after_applet();
 
 // Per-texture tiling helpers: offset (in pixels) of (x, y) in an 8x8-tiled texture of width w.
 uint32_t tile_offset(uint32_t x, uint32_t y, uint32_t w);

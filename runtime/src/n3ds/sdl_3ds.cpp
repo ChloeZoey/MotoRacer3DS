@@ -749,6 +749,7 @@ TextInput text_input(const char *hint, const std::string &initial, int max_chars
     std::vector<char> buf(static_cast<size_t>(max_chars) * 4 + 1);
     rt::log("swkbd: open (%s, up to %d)\n", hint, max_chars);
     const SwkbdButton b = swkbdInputText(&kbd, buf.data(), buf.size());
+    n3ds_gfx::after_applet();
     if (b != SWKBD_BUTTON_CONFIRM) {
         rt::log("swkbd: closed without text (button %d, result %d)\n", static_cast<int>(b),
                 static_cast<int>(swkbdGetResult(&kbd)));

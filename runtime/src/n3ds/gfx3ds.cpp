@@ -500,11 +500,22 @@ float slider() {
     return force ? static_cast<float>(atof(force)) : osGet3DSliderState();
 }
 
+namespace {
+int stereo_cur = -1;
+}
 void set_stereo(bool on) {
-    static int cur = -1;
-    if (cur == static_cast<int>(on)) return;
-    cur = on;
+    if (stereo_cur == static_cast<int>(on)) return;
+    stereo_cur = on;
     gfxSet3D(on);
+}
+
+void after_applet() {
+    // citro3d's own APT hook restores its GPU state; drop this file's shortcuts to it as well (the next
+    // frame resends every uniform and the 3D mode)
+    cur_map_set = cur_eye_set = cur_texm_set = cur_eyc_set = false;
+    cur_persp = -1;
+    stereo_cur = -1;
+    state_dirty();
 }
 
 uint32_t tile_offset(uint32_t x, uint32_t y, uint32_t w) {
