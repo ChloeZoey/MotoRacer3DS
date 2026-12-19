@@ -563,7 +563,7 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
             float d = c.depth < 0.f ? 0.f : c.depth > 1.f ? 1.f : c.depth;
             // the race's depth-only clear at the start of a frame that was just cleared: nothing to do
             if (fresh && !(c.flags & 1) && d >= 1.f) continue;
-            C3D_FrameSplit(0);
+            g::split();
             g::clear(scr, bits, (c.argb << 8) | 0xFF, static_cast<uint32_t>(d * 16777215.f));
             g::rstats.clears++;
             continue;

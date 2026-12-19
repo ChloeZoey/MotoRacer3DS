@@ -49,6 +49,7 @@ extern uint64_t game_wait_us;                   // time the game thread spent wa
 // end (submits; linked targets drawn on are shown). ticket: from issue().
 void frame_begin(bool sync, uint32_t ticket);
 void frame_end();
+void split();   // C3D_FrameSplit with this backend's command-list flush (before a memory fill in the frame)
 bool in_frame();
 // Start drawing on a screen target; `clear`: fill colour (0xRRGGBBAA) and depth first.
 void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF);
@@ -123,6 +124,7 @@ struct RStats {
     uint32_t frames, draws, tris, clears;
     uint64_t cpu_present_us;      // replay: frame begin .. frame end (with the vsync / GPU wait)
     uint64_t sync_wait_us;        // of which waiting in frame begin
+    uint64_t frame_end_us;        // of which in C3D_FrameEnd (submission, cache flush)
 };
 extern Stats stats;
 extern RStats rstats;

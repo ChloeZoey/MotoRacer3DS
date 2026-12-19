@@ -368,11 +368,26 @@ void frame_begin(bool sync, uint32_t ticket) {
     quad_used = 0;
 }
 
+// C3D_FrameEnd(0) flushes the CPU data caches over the WHOLE linear heap (40 MB on New 3DS) at every
+// frame: a kernel cache operation on every core (it interrupts the game thread too) that also evicts the
+// shared L2. Everything the CPU writes for the GPU is flushed where it is written (arenas at hand-over,
+// textures after conversion, upload / menu textures, the quad arena below, the readback before its
+// transfer; ndsp buffers by DSP_FlushDataCache), so only the command lists are left: GX_CMDLIST_FLUSH
+// on every split and at frame end. MOTORACER_3DS_FULL_FLUSH=1 (dev): citro3d's whole-heap flush again.
+u8 cmdlist_flags() {
+    static const u8 f = getenv("MOTORACER_3DS_FULL_FLUSH") ? 0 : GX_CMDLIST_FLUSH;
+    return f;
+}
+
+void split() { C3D_FrameSplit(cmdlist_flags()); }
+
 void frame_end() {
     if (!framing) return;
     if (quad_used) GSPGPU_FlushDataCache(quad_mem[quad_cur], quad_used);
     STAGE("frame_end: C3D_FrameEnd");
-    C3D_FrameEnd(0);
+    const uint64_t t0 = now_us();
+    C3D_FrameEnd(cmdlist_flags());
+    rstats.frame_end_us += now_us() - t0;
     STAGE("frame_end: done");
     frames_out = frames_out + 1;
     framing = false;
@@ -382,7 +397,7 @@ bool in_frame() { return framing; }
 
 void draw_on(Screen s, bool clear_first, uint32_t rgba) {
     if (clear_first) {
-        C3D_FrameSplit(0);   // memory fills run in the GPU queue, after the draws submitted so far
+        split();   // memory fills run in the GPU queue, after the draws submitted so far
         clear(s, C3D_CLEAR_ALL, rgba, 0xFFFFFFu);
     }
     C3D_FrameDrawOn(targets[s]);
@@ -610,10 +625,11 @@ void stats_tick() {
     const uint32_t frames = r.frames - prev.frames;
     const double per = frames ? 1.0 / 1000.0 / frames : 0.0;
     log("3ds gpu: %.1f fps | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | replay %.2f ms/frame "
-        "(vsync/gpu wait %.2f), game: hand-over %.2f ms/frame (waiting %.2f) | c3d cpu %.2f ms gpu %.2f ms | "
+        "(vsync/gpu wait %.2f, frame end %.2f), game: hand-over %.2f ms/frame (waiting %.2f) | c3d cpu %.2f ms gpu %.2f ms | "
         "%s | linear free %u KB\n",
         frames / secs, r.draws - prev.draws, stats.merged, r.tris - prev.tris, r.clears - prev.clears, stats.flushes,
         stats.tex_converts, (r.cpu_present_us - prev.cpu_present_us) * per, (r.sync_wait_us - prev.sync_wait_us) * per,
+        (r.frame_end_us - prev.frame_end_us) * per,
         stats.record_present_us * per, (game_wait_us - prev_wait) * per, C3D_GetProcessingTime(), C3D_GetDrawingTime(),
         async_on ? "render thread" : "sync", static_cast<unsigned>(linearSpaceFree() >> 10));
     prev = r;
