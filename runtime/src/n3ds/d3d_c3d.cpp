@@ -1017,23 +1017,26 @@ uint32_t add_vertices(const TLVertex *verts, uint32_t n) {
 // or 1.5x scale samples further into the texel still. After the rewrite every screen pixel of a game
 // pixel samples well inside the same texel at any scale. Sprites that stretch or shrink their texture
 // are left alone. Each triangle of a quad spans the quad's whole extent, so both compute the same
-// coordinates for the vertices they share (and a second pass changes nothing).
+// coordinates; the second triangle (in the same draw or the next: the best-lap bars' ends come as two
+// one-triangle draws) may see vertices the first one already rewrote, so values on one side may differ
+// by less than a texel: both versions lie in the texel they stand for and give the same result (the
+// strict test left half of such quads unrewritten: names on the best-lap bars cut diagonally).
 void snap_axis(TLVertex *const v[3], bool horizontal, uint32_t size) {
     auto pos = [&](const TLVertex *p) { return horizontal ? p->sx : p->sy; };
     auto tc = [&](TLVertex *p) -> float & { return horizontal ? p->tu : p->tv; };
     float a = pos(v[0]), b = a;
     for (int k = 1; k < 3; k++) { a = std::min(a, pos(v[k])); b = std::max(b, pos(v[k])); }
     if (a != std::floor(a) || b != std::floor(b) || b - a < 1.f || b - a > 1024.f) return;
+    const float W = static_cast<float>(size);
     float ua = 0, ub = 0;
     bool have_a = false, have_b = false;
     for (int k = 0; k < 3; k++) {   // the coordinate must depend on this axis only
         const float p = pos(v[k]), u = tc(v[k]);
-        if (p == a) { if (have_a && u != ua) return; ua = u; have_a = true; }
-        else if (p == b) { if (have_b && u != ub) return; ub = u; have_b = true; }
+        if (p == a) { if (have_a && std::fabs(u - ua) * W >= 1.f) return; if (!have_a) ua = u; have_a = true; }
+        else if (p == b) { if (have_b && std::fabs(u - ub) * W >= 1.f) return; if (!have_b) ub = u; have_b = true; }
         else return;
     }
     if (!have_a || !have_b) return;
-    const float W = static_cast<float>(size);
     const int n = static_cast<int>(b - a);
     const float slope = std::fabs(ub - ua) * W / static_cast<float>(n);   // texels per pixel
     if (slope < 0.75f || slope > 1.34f) return;
