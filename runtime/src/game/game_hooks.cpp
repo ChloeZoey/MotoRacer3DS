@@ -187,7 +187,39 @@ constexpr int32_t k3dsJoy[7] = {0, 1, -2, -3, 5, 4, 2};
 // keeps replacing just the factory / Xbox layouts.
 bool preset_forced = false;
 
+#ifdef __3DS__
+// The keyboard column of the game's shipped CONFIG.BPT: Up, Down, Left, Right, A, Z, Space (its reset
+// 0x430f20 has Z / A for the gears). The 3DS has no keyboard; the runtime's pad keys (Escape, F7, Tab;
+// arrows / Enter only in menus) must not be bound to a driving action.
+constexpr int32_t kFactoryKeys[7] = {0x26, 0x28, 0x25, 0x27, 0x41, 0x5a, 0x20};
+#endif
+
 void apply_controller_preset() {
+#ifdef __3DS__
+    // 3DS: one fixed layout (the controls page is read-only, game_hook_controls_capture). Whatever the
+    // saved options say (owner: bindings mixed up on the old page; a CONFIG.BPT copied from a PC), at
+    // every start (and should anything change them later): CONTROLLER = JOYSTICK, the 3DS joystick
+    // layout, the factory keyboard column. The game saves them to CONFIG.BPT at exit; the other options
+    // are untouched. ControllerPreset=0 has no effect here.
+    bool changed = false;
+    std::string was;
+    if (RD32(INPUT_DEVICE) != 2) {
+        was += " CONTROLLER " + std::to_string(RD32(INPUT_DEVICE));
+        WR32(INPUT_DEVICE, 2);
+        changed = true;
+    }
+    for (uint32_t i = 0; i < 7; i++) {
+        const int32_t key = static_cast<int32_t>(RD32(BINDINGS + 8 * i)), joy = static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4));
+        if (key == kFactoryKeys[i] && joy == k3dsJoy[i]) continue;
+        was += " " + std::to_string(i) + ":" + std::to_string(key) + "/" + std::to_string(joy);
+        WR32(BINDINGS + 8 * i, static_cast<uint32_t>(kFactoryKeys[i]));
+        WR32(BINDINGS + 8 * i + 4, static_cast<uint32_t>(k3dsJoy[i]));
+        changed = true;
+    }
+    if (changed)
+        log("controller: 3DS layout put back (A/B throttle/brake, ZR/ZL too, Circle Pad/D-pad steer, R/L gears, "
+            "X stunts; was%s)\n", was.c_str());
+#else
     if (!settings::get().controller_preset || RD32(INPUT_DEVICE) != 2) return;
     auto bound = [](const int32_t *layout) {
         for (uint32_t i = 0; i < 7; i++)
@@ -198,8 +230,6 @@ void apply_controller_preset() {
     preset_forced = false;
 #if defined(__PSP__)
     const int32_t *target = kPspJoy;   // also over the desktop's Xbox preset (a config copied from a PC)
-#elif defined(__3DS__)
-    const int32_t *target = k3dsJoy;   // likewise
 #else
     const int32_t *target = kXboxJoy;
 #endif
@@ -218,11 +248,10 @@ void apply_controller_preset() {
     }
 #if defined(__PSP__)
     log("controller: PSP layout applied (Cross/Square throttle/brake, nub/D-pad steer, R/L gears, Circle stunts)\n");
-#elif defined(__3DS__)
-    log("controller: 3DS layout applied (A/B throttle/brake, ZR/ZL too, Circle Pad/D-pad steer, R/L gears, X stunts)\n");
 #else
     log("controller: Xbox layout preset applied (RT/LT throttle/brake, LB/RB gears, A stunts)\n");
 #endif
+#endif  // __3DS__
 }
 
 // Controller settings screen (0x445380), a row's joystick column: the game prints "<action> Button
