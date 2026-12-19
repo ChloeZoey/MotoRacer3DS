@@ -220,7 +220,24 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   (sx, sy, 1)), so screen-space D3DTLVERTEXes go to the GPU unchanged: the vertex buffer is the game's
   32-byte vertices (attributes: float4 position+rhw, ubyte4 colour, 4 bytes of specular skipped, float2 uv).
 - Depth: d = 2^-20 + clamp(sz)(1 - 2^-21), z_out = -d*w with w = 1/rhw (perspective-correct texturing),
-  `C3D_DepthMap(true, -1, 0)`; D3D's ZFUNC maps straight to PICA's.
+  `C3D_DepthMap(true, -1, 0)`; D3D's ZFUNC maps straight to PICA's. The depth buffer gets z/w = d,
+  interpolated in screen space as Direct3D's sz.
+- w = 1 for untextured draws (uniform `dep.zw`, `set_perspective`): the game leaves rhw unset where
+  nothing is textured (0 next to ~1/256 in one triangle; `MOTORACER_3DS_DUMP_VERTS=1` shows it), and
+  w = 1/rhw then weighted Gouraud colours by up to 1e5 between vertices — the name-entry screen's 3D
+  letters showed one vertex's colour smeared over faces, moving as they wobble (the owner's "z-fighting").
+  Direct3D 5 interpolates those colours in screen space, as w = 1 does.
+- Pixel centres: the d3d-centred map puts game (g) at screen o + (g + 0.5) * scale - 1/16: at 1:1 no
+  integer edge falls on a pixel centre, so a quad [x0, x1) covers x0 .. x1 - 1 whatever the fill rule
+  (the rotated framebuffers make the game's bottom / right edges the GPU's left / top ones, which a
+  top-left rule includes: every HUD glyph drew one row / column more from the next atlas region — the
+  dotted lines and marks around the HUD text, in Azahar and on hardware). Textures keep the +1/16 texel nudge.
+- Scissor = the whole target on every `draw_on`: stereo overscan / eye shifts put vertices past the left /
+  right edges, and the PICA clips x / y only by a guard band; without the scissor, outside pixels are not
+  guaranteed to be dropped and may land in the next VRAM buffer (hypothesis for the hardware-only 3D
+  edge / top-left-corner garbage; Azahar clips to the framebuffer).
+- `n3ds_gfx::after_applet()`: called after the software keyboard (sdl_3ds.cpp) to drop the backend's
+  cached uniform / 3D-mode state (citro3d restores its own through its APT hook).
 - Render thread (New 3DS, 2026-12-19): at present the game thread only hands the recorded frame (its
   commands, HUD placement, map, stereo settings) to a thread on core 2 (priority 0x20, under the audio
   threads) and goes on recording the next frame; the render thread does frame begin (vsync pacing, GPU
@@ -273,8 +290,13 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   HUD; they are grouped into elements (overlapping boxes, 3D needles inside a sprite box join it).
   Elements in the middle column (GET READY, countdown, lap / wrong-way messages) and any larger than half
   the screen stay on the top screen; the corner groups (lap + time, best lap, time / position, gauges)
-  go to the bottom screen, each region's box sticky over a race (no jumping as elements appear), scaled
-  2x / 1.5x / 1x where they fit without overlap (gauges first), over a blue-grey gradient.
+  go to the bottom screen, each region's box sticky over a race (no jumping as elements appear), over a
+  blue-grey gradient. Scales 2x or 1x only, with the game's point sampling (1.5x bilinear was blurry and
+  pulled in atlas neighbours), on whole pixels, 4 px from the edges, anchored by each group's box. The
+  gauges (placed first) take 2x whenever they fit; a 1:1 group that would overlap something placed
+  before slides towards the middle row (the transient start list at the bottom left). Speed Bay layout:
+  lap / lap time 1x top left, best lap + TIME / POS 1x top right, gauges 2x bottom right; the middle-left
+  stays free for a later map / rear view.
   `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes.
 - HUD draws are drawn at screen depth in both eyes.
 
@@ -298,9 +320,12 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
 - Edges: in full-screen pictures the 3D draws are enlarged horizontally by (1 + sep / 400) about the
   centre in stereo (overscan) so the shifted far plane still covers the screen edges (no black strip);
   4:3 pictures shift into their black bars.
-- `MOTORACER_3D_FORCE=<0..1>` fixes the slider (the emulator's slider is not scriptable). Azahar shows one
-  eye: verified the left eye's menu picture moves ~2.5 px left and the race fills the width; comfort
-  and the depth feel need the hardware.
+- `MOTORACER_3D_FORCE=<0..1>` fixes the slider (the emulator's slider is not scriptable). Azahar shows
+  both eyes with `[Layout] render_3d=1` (side by side; with `layout_option=1` each eye is large) in its
+  qt-config.ini — the owner's file: back it up and restore it byte-identically around a test run.
+  Verified both eyes there: race, pause menu, menus, no undefined pixels with MOTORACER_3DS_GARBAGE.
+  The owner (New 3DS): "the 3D feels great" with these settings; the top-left corner artifact in 3D was
+  hardware-only (see Scissor above).
 
 ### Measured (Azahar, New 3DS mode; emulator timing is not hardware timing)
 - Menus ~55-58 fps; intro D3D animation 30 (its own pacing).
