@@ -1,0 +1,836 @@
+// dx::gpu on the 3DS (docs/notes/30-3ds-port.md, Graphics): the game's Direct3D triangles drawn by the
+// PICA200 through citro3d.
+//
+// Recording: every draw of a frame is recorded (state, texture, vertex batch, indices in the frame's
+// linear-memory arena) and replayed when the frame is presented — once per eye in stereoscopic 3D, and
+// with the race HUD's corner elements moved to the bottom screen. The vertices are the game's
+// D3DTLVERTEX records, copied as they are; the vertex shader maps them (d3d.v.pica).
+// The guest back buffer and the GPU picture are kept in step as on the PSP: a Clear with nothing drawn
+// yet stays pending (a CPU-drawn menu frame applies it in guest memory and is presented as a CPU frame),
+// CPU drawing before GPU drawing is uploaded as a textured quad, and GPU drawing the CPU wants to read is
+// rendered and copied back (display transfer).
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "dx/d3d_gpu.h"
+#include "dx/ddraw_internal.h"
+#include "game/game_hooks.h"
+#include "host/host_video.h"
+#include "runtime.h"
+#include "gfx3ds.h"
+
+namespace dx::gpu {
+
+using namespace rt;
+namespace g = n3ds_gfx;
+
+namespace {
+
+enum {
+    RS_TEXTUREADDRESS = 3, RS_ZENABLE = 7, RS_SHADEMODE = 9, RS_ZWRITEENABLE = 14, RS_ALPHATESTENABLE = 15,
+    RS_TEXTUREMAG = 17, RS_TEXTUREMIN = 18, RS_SRCBLEND = 19, RS_DESTBLEND = 20, RS_TEXTUREMAPBLEND = 21,
+    RS_CULLMODE = 22, RS_ZFUNC = 23, RS_ALPHAREF = 24, RS_ALPHABLENDENABLE = 27, RS_COLORKEYENABLE = 41,
+};
+
+// ---------- textures ----------
+// A converted texture: its own C3D_Tex (linear memory). A new conversion makes a new one; the old one
+// is freed only when the GPU can no longer be reading it (frames are recorded while the GPU still draws
+// the previous one).
+struct TexData {
+    C3D_Tex tex;
+    float su = 1, sv = 1;        // surface size / texture size
+    float nu = 0, nv = 0;        // 1/16 texel
+    bool alpha = false;          // Direct3D: the format has alpha (or a colour key)
+    bool keyed = false;
+    uint8_t filt = 0xFF;         // filter / wrap last set on tex (bit0 mag, bit1 min, bit2 clamp)
+};
+struct Texture {
+    TexData *data = nullptr;
+    uint32_t version = ~0u, pal_version = ~0u;
+};
+std::vector<std::pair<TexData *, uint32_t>> graveyard;   // (data, frame retired in)
+uint32_t frame_no = 1;                                    // frames presented (recording frame number)
+
+void retire(TexData *d) {
+    if (d) graveyard.push_back({d, frame_no});
+}
+// After a frame_begin (the GPU finished everything before the frame being presented): free what was
+// retired before the frame now being drawn. all: everything (after a synchronous flush).
+void bury(bool all) {
+    size_t k = 0;
+    for (auto &e : graveyard) {
+        if (all || e.second < frame_no) {
+            C3D_TexDelete(&e.first->tex);
+            delete e.first;
+        } else {
+            graveyard[k++] = e;
+        }
+    }
+    graveyard.resize(k);
+}
+
+uint32_t pot(uint32_t v) {
+    uint32_t p = 8;
+    while (p < v) p <<= 1;
+    return p;
+}
+
+// Converts the surface into a new tiled PICA texture: guest row y at tiled row y from the start of
+// memory, which the PICA samples at t = 1 - (y + 0.5) / th (its t = 1 is the first row in memory), so
+// draws use t = 1 - v * h / th (set_texm).
+TexData *convert(Surface *s) {
+    const uint32_t tw = pot(s->w), th = pot(s->h);
+    if (tw > 1024 || th > 1024) return nullptr;
+    const bool keyed = s->ckey_src;
+    const bool is1555 = s->gmask == 0x03E0, is4444 = s->gmask == 0x00F0;
+    GPU_TEXCOLOR fmt;
+    if (s->bpp == 8) fmt = GPU_RGBA8;
+    else if (is4444) fmt = GPU_RGBA4;
+    else if (is1555 || keyed) fmt = GPU_RGBA5551;
+    else fmt = GPU_RGB565;
+    auto *d = new TexData;
+    if (!C3D_TexInit(&d->tex, static_cast<u16>(tw), static_cast<u16>(th), fmt)) {
+        delete d;
+        log("3ds d3d: texture %ux%u: out of linear memory\n", s->w, s->h);
+        return nullptr;
+    }
+    d->su = static_cast<float>(s->w) / tw;
+    d->sv = static_cast<float>(s->h) / th;
+    d->nu = 0.0625f / tw;
+    d->nv = 0.0625f / th;
+    d->keyed = keyed;
+    d->alpha = s->bpp == 8 ? keyed : (is4444 || keyed || (is1555 && s->amask));
+    g::stats.tex_converts++;
+    if (s->w < tw || s->h < th) memset(d->tex.data, 0, d->tex.size);
+    if (s->bpp == 8) {
+        uint32_t pal[256];
+        for (int i = 0; i < 256; i++) {
+            const uint32_t e = s->palette ? s->palette->entries[i] : static_cast<uint32_t>(i * 0x010101);
+            // PALETTEENTRY bytes R, G, B -> PICA RGBA8 word R:G:B:A (high to low)
+            pal[i] = (e & 0xFF) << 24 | ((e >> 8) & 0xFF) << 16 | ((e >> 16) & 0xFF) << 8 | 0xFF;
+        }
+        if (keyed)
+            for (uint32_t i = s->ckey_lo; i <= s->ckey_hi && i < 256; i++) pal[i] &= 0xFFFFFF00u;
+        auto *out = static_cast<uint32_t *>(d->tex.data);
+        for (uint32_t y = 0; y < s->h; y++) {
+            const uint8_t *row = M + s->mem + y * s->pitch;
+            const uint32_t rb = (y >> 3) * (tw >> 3) * 64 + g::morton_y[y & 7];
+            for (uint32_t x = 0; x < s->w; x++) out[rb + g::morton_x[x]] = pal[row[x]];
+        }
+        return d;
+    }
+    auto *out = static_cast<uint16_t *>(d->tex.data);
+    const uint16_t klo = static_cast<uint16_t>(s->ckey_lo), khi = static_cast<uint16_t>(s->ckey_hi);
+    for (uint32_t y = 0; y < s->h; y++) {
+        const uint8_t *row = M + s->mem + y * s->pitch;
+        const uint32_t rb = (y >> 3) * (tw >> 3) * 64 + g::morton_y[y & 7];
+        for (uint32_t x = 0; x < s->w; x++) {
+            uint16_t p;
+            memcpy(&p, row + 2 * x, 2);
+            uint16_t o;
+            const bool key = keyed && p >= klo && p <= khi;
+            if (is4444) {
+                o = static_cast<uint16_t>(p << 4 | p >> 12);                       // ARGB -> RGBA
+            } else if (is1555) {
+                const uint16_t a = key ? 0 : s->amask ? (p >> 15) : 1;
+                o = static_cast<uint16_t>((p & 0x7FFF) << 1 | a);                    // ARGB1555 -> RGBA5551
+            } else if (keyed) {
+                o = static_cast<uint16_t>((p & 0xFFC0) | (p & 0x1F) << 1 | (key ? 0 : 1));   // 565 -> 5551
+            } else {
+                o = p;                                                               // 565 = 565
+            }
+            out[rb + g::morton_x[x]] = o;
+        }
+    }
+    return d;
+}
+
+TexData *texture_for(Surface *s) {
+    if (!s || !s->mem || !s->w || !s->h || (s->bpp != 8 && s->bpp != 16)) return nullptr;
+    if (!s->gpu_texture) s->gpu_texture = new Texture;
+    auto &t = *static_cast<Texture *>(s->gpu_texture);
+    const uint32_t pv = s->palette ? s->palette->version : 0;
+    if (t.data && t.version == s->version && t.pal_version == pv) return t.data;
+    retire(t.data);
+    t.data = convert(s);
+    t.version = s->version;
+    t.pal_version = pv;
+    return t.data;
+}
+
+// ---------- recorded frame ----------
+struct State {   // the render states that matter here, packed
+    uint8_t zen, zwrite, zfunc, blend, src, dst, atest, aref, cull, tmb, mag, min, clamp, ckey;
+    bool operator==(const State &o) const { return !memcmp(this, &o, sizeof *this); }
+};
+
+struct Cmd {
+    enum Kind : uint8_t { Draw, Clear, Upload } kind = Draw;
+    bool hud = false;        // all vertices at the HUD depths (sz 0 or 1/65536)
+    bool screen = false;     // and rhw = 1 (a 2D sprite, not a projected model)
+    bool bottom = false;     // drawn on the bottom screen (race HUD corner element)
+    int elem = -1;           // HUD element
+    State st{};
+    TexData *tex = nullptr;
+    TLVertex *verts = nullptr;
+    uint16_t *idx = nullptr;
+    uint32_t count = 0;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;   // HUD draws: bounding box (game pixels)
+    // Clear
+    uint32_t flags = 0, argb = 0;
+    float depth = 1.f;
+    // Upload
+    C3D_Tex *up = nullptr;
+};
+
+Surface *target = nullptr;
+uint32_t g_w = 0, g_h = 0;
+float scale = 1.f, off_x = 0.f, off_y = 0.f;   // target -> top screen
+uint32_t s_w = 0, s_h = 0;                    // its size on the screen
+std::vector<Cmd> cmds;
+TLVertex *batch = nullptr;                    // the latest PROCESSVERTICES' vertices (in the arena)
+uint32_t batch_n = 0;
+bool frame_used = false;                      // GPU drawing since the last present / download
+uint32_t pending_flags = 0, pending_argb = 0;
+float pending_depth = 1.f;
+bool cpu_dirty = false;                       // the guest back buffer is newer than the GPU picture
+
+// Upload textures: the guest picture scaled to its screen size (512x256 RGB565), a small ring so one
+// still read by the GPU is not overwritten.
+C3D_Tex upload_tex[4];
+int upload_next = 0;
+bool upload_ready = false;
+
+// ---------- stereo ----------
+float stereo_sep() {   // pixels between the eyes' images at infinity, at full slider
+    static const float v = getenv("MOTORACER_3D_SEP") ? static_cast<float>(atof(getenv("MOTORACER_3D_SEP"))) : 14.f;
+    return v;
+}
+float stereo_conv() {   // sz of the screen plane
+    static const float v = getenv("MOTORACER_3D_CONV") ? static_cast<float>(atof(getenv("MOTORACER_3D_CONV"))) : 0.02f;
+    return v;
+}
+
+}  // namespace
+
+namespace {
+
+void make_upload_textures() {
+    if (upload_ready) return;
+    upload_ready = true;
+    for (C3D_Tex &t : upload_tex) {
+        C3D_TexInit(&t, 512, 256, GPU_RGB565);
+        C3D_TexSetFilter(&t, GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(&t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    }
+}
+
+// The guest back buffer as it is now, into an upload texture, recorded as the next command.
+void record_upload() {
+    make_upload_textures();
+    C3D_Tex *t = &upload_tex[upload_next];
+    upload_next = (upload_next + 1) & 3;
+    g::downscale_to_tex(M + target->mem, g_w, g_h, target->pitch, false, static_cast<uint16_t *>(t->data), 512, s_w,
+                          s_h);
+    Cmd c;
+    c.kind = Cmd::Upload;
+    c.up = t;
+    cmds.push_back(c);
+    cpu_dirty = false;
+}
+
+void clear_guest() {
+    if (!(pending_flags & 1) || !target) return;
+    const uint32_t a = pending_argb;
+    const uint16_t c = static_cast<uint16_t>(((a >> 8) & 0xF800) | ((a >> 5) & 0x07E0) | ((a >> 3) & 0x001F));
+    for (uint32_t y = 0; y < g_h; y++) {
+        uint8_t *row = M + target->mem + y * target->pitch;
+        for (uint32_t x = 0; x < g_w; x++) memcpy(row + 2 * x, &c, 2);
+    }
+    pending_flags &= ~1u;
+    cpu_dirty = true;
+}
+
+void record_pending_clear() {
+    if (!pending_flags) return;
+    Cmd c;
+    c.kind = Cmd::Clear;
+    c.flags = pending_flags;
+    c.argb = pending_argb;
+    c.depth = pending_depth;
+    cmds.push_back(c);
+    pending_flags = 0;
+}
+
+void prepare() {
+    if (!frame_used) {
+        // the frame starts: CPU drawing so far is the background (unless a clear covers it)
+        if (cpu_dirty && !(pending_flags & 1)) record_upload();
+        cpu_dirty = false;
+    } else if (cpu_dirty) {
+        record_upload();
+    }
+    record_pending_clear();
+    frame_used = true;
+}
+
+// The latest vertex batch again at the start of the (new / reset) arena: a later Execute may draw from it
+// without processing vertices again.
+void rebase_batch() {
+    if (!batch || !batch_n) return;
+    std::vector<TLVertex> keep(batch, batch + batch_n);
+    batch = g::alloc_vertices(batch_n);
+    if (batch) memcpy(batch, keep.data(), sizeof(TLVertex) * batch_n);
+    else batch_n = 0;
+}
+
+// ---------- replay ----------
+GPU_TESTFUNC test_func(uint32_t d3d) {
+    switch (d3d) {
+    case 1: return GPU_NEVER;
+    case 2: return GPU_LESS;
+    case 3: return GPU_EQUAL;
+    case 5: return GPU_GREATER;
+    case 6: return GPU_NOTEQUAL;
+    case 7: return GPU_GEQUAL;
+    case 8: return GPU_ALWAYS;
+    default: return GPU_LEQUAL;
+    }
+}
+
+GPU_BLENDFACTOR blend_factor(uint32_t d3d) {
+    switch (d3d) {
+    case 1: return GPU_ZERO;
+    case 2: return GPU_ONE;
+    case 3: return GPU_SRC_COLOR;
+    case 4: return GPU_ONE_MINUS_SRC_COLOR;
+    case 5: case 12: return GPU_SRC_ALPHA;
+    case 6: case 13: return GPU_ONE_MINUS_SRC_ALPHA;
+    case 7: return GPU_DST_ALPHA;
+    case 8: return GPU_ONE_MINUS_DST_ALPHA;
+    case 9: return GPU_DST_COLOR;
+    case 10: return GPU_ONE_MINUS_DST_COLOR;
+    case 11: return GPU_SRC_ALPHA_SATURATE;
+    default: return GPU_ONE;
+    }
+}
+
+struct Replay {
+    bool have_state = false;
+    State st{};
+    bool mirror = false;
+    int tev = -1;
+    TexData *tex = nullptr;
+    TLVertex *verts = nullptr;
+};
+
+void apply_tev(Replay &r, bool textured, uint32_t tmb, bool talpha, bool half) {
+    const int key = (textured ? 1 : 0) | (static_cast<int>(tmb & 15) << 1) | (talpha ? 32 : 0) | (half ? 64 : 0);
+    if (key == r.tev) return;
+    r.tev = key;
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    if (!textured) {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    } else {
+        switch (tmb) {
+        case 1: case 7:   // DECAL / COPY
+            C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+            break;
+        case 3:           // DECALALPHA: rgb = lerp(vertex, texture, texture alpha), alpha = vertex
+            C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_TEXTURE0);
+            C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+            C3D_TexEnvFunc(env, C3D_RGB, GPU_INTERPOLATE);
+            C3D_TexEnvSrc(env, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+            break;
+        case 4:           // MODULATEALPHA
+            C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+            break;
+        case 8:           // ADD
+            C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_RGB, GPU_ADD);
+            C3D_TexEnvSrc(env, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+            break;
+        default:          // MODULATE: alpha from the texture when its format has alpha, else the vertex
+            C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
+            C3D_TexEnvSrc(env, C3D_Alpha, talpha ? GPU_TEXTURE0 : GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+            break;
+        }
+    }
+    if (half) {   // the game's 50% blend (see draw): alpha 0.5, times the texture's alpha
+        C3D_TexEnvColor(env, 0x80FFFFFFu);
+        if (textured && talpha) {
+            C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_MODULATE);
+        } else {
+            C3D_TexEnvSrc(env, C3D_Alpha, GPU_CONSTANT, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+        }
+    }
+}
+
+void apply_state(Replay &r, const Cmd &c) {
+    const State &s = c.st;
+    const bool mirror = g::map_mirrors();
+    const bool half = s.blend && s.src == 6 && s.dst == 6;
+    if (!r.have_state || !(s == r.st) || mirror != r.mirror) {
+        const bool first = !r.have_state;
+        const State o = r.st;
+        r.have_state = true;
+        r.st = s;
+        r.mirror = mirror;
+        if (first || s.zen != o.zen || s.zwrite != o.zwrite || s.zfunc != o.zfunc)
+            C3D_DepthTest(s.zen != 0, s.zen ? test_func(s.zfunc) : GPU_ALWAYS,
+                          static_cast<GPU_WRITEMASK>(GPU_WRITE_COLOR | (s.zen && s.zwrite ? GPU_WRITE_DEPTH : 0)));
+        if (first || s.blend != o.blend || s.src != o.src || s.dst != o.dst) {
+            if (s.blend) {
+                GPU_BLENDFACTOR sf = blend_factor(s.src), df = blend_factor(s.dst);
+                if (half) sf = GPU_SRC_ALPHA;   // SRCBLEND = DESTBLEND = INVSRCALPHA: the 50% mix (desktop d3d_gpu.cpp)
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, sf, df, sf, df);
+            } else {
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+            }
+        }
+        if (first || s.atest != o.atest || s.aref != o.aref || s.ckey != o.ckey) {
+            const bool at = s.atest || s.ckey;
+            C3D_AlphaTest(at, GPU_GREATER, s.atest ? s.aref : 0);
+        }
+        if (first || s.cull != o.cull || mirror != r.mirror || first) {
+            // Direct3D culls by screen winding (CW = 2, CCW = 3); a mirroring map flips it
+            static const bool flip = getenv("MOTORACER_3DS_CULL_FLIP") != nullptr;
+            GPU_CULLMODE m = GPU_CULL_NONE;
+            if (s.cull == 2 || s.cull == 3) {
+                const bool cull_ccw_screen = s.cull == 3;
+                // screen (y down) CCW = clip-space CW for a map that keeps orientation, CCW for one that mirrors
+                const bool cull_clip_ccw = cull_ccw_screen == (mirror != flip);
+                m = cull_clip_ccw ? GPU_CULL_FRONT_CCW : GPU_CULL_BACK_CCW;
+            }
+            C3D_CullFace(m);
+        }
+    }
+    apply_tev(r, c.tex != nullptr, s.tmb, c.tex && c.tex->alpha, half);
+    if (c.tex) {
+        TexData *t = c.tex;
+        const uint8_t filt = static_cast<uint8_t>((s.mag ? 1 : 0) | (s.min ? 2 : 0) | (s.clamp ? 4 : 0));
+        if (t != r.tex || filt != t->filt) {
+            if (filt != t->filt) {
+                C3D_TexSetFilter(&t->tex, s.mag ? GPU_LINEAR : GPU_NEAREST, s.min ? GPU_LINEAR : GPU_NEAREST);
+                C3D_TexSetWrap(&t->tex, s.clamp ? GPU_CLAMP_TO_EDGE : GPU_REPEAT, s.clamp ? GPU_CLAMP_TO_EDGE : GPU_REPEAT);
+                t->filt = filt;
+            }
+            C3D_TexBind(0, &t->tex);
+            r.tex = t;
+        }
+        g::set_texm(t->su, -t->sv, t->nu, 1.f - t->nv);   // PICA t = 1 is the first row in memory
+    }
+}
+
+void bind_vertices(Replay &r, TLVertex *v) {
+    if (v == r.verts) return;
+    r.verts = v;
+    C3D_BufInfo *bi = C3D_GetBufInfo();
+    BufInfo_Init(bi);
+    BufInfo_Add(bi, v, sizeof(TLVertex), 4, 0x2C10);   // (sx sy sz rhw), colour, 4 bytes skipped (specular), (tu tv)
+}
+
+// Element placement on the bottom screen: screen = game * s + (tx, ty).
+struct Place { float s, tx, ty; };
+std::vector<Place> elem_place;
+
+enum class Pass { Top, Bottom };
+
+// Replays the recorded commands on screen `scr` (the current draw target).
+void replay(g::Screen scr, Pass pass, float eye_px) {
+    Replay r;
+    const bool top = pass == Pass::Top;
+    const float W = scr == g::BOTTOM ? static_cast<float>(g::BOT_W) : static_cast<float>(g::TOP_W);
+    int cur_elem = -2;
+    for (const Cmd &c : cmds) {
+        if (c.kind == Cmd::Clear) {
+            if (!top) continue;
+            C3D_ClearBits bits = static_cast<C3D_ClearBits>(((c.flags & 1) ? C3D_CLEAR_COLOR : 0) | ((c.flags & 2) ? C3D_CLEAR_DEPTH : 0));
+            if (!bits) continue;
+            float d = c.depth < 0.f ? 0.f : c.depth > 1.f ? 1.f : c.depth;
+            C3D_FrameSplit(0);
+            C3D_RenderTargetClear(g::target(scr), bits, (c.argb << 8) | 0xFF, static_cast<uint32_t>(d * 16777215.f));
+            g::stats.clears++;
+            continue;
+        }
+        if (c.kind == Cmd::Upload) {
+            if (!top) continue;
+            g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
+            g::draw_quad(off_x, off_y, off_x + s_w, off_y + s_h, ~0u, ~0u, ~0u, ~0u, c.up, 0.f, 1.f, s_w / 512.f, 1.f - s_h / 256.f);
+            r = Replay{};
+            cur_elem = -2;
+            continue;
+        }
+        if (c.bottom == top) continue;
+        if (top) {
+            if (cur_elem != -1) {
+                g::set_screen_map(scr, scale, off_x, off_y);
+                cur_elem = -1;
+            }
+            if (c.hud || eye_px == 0.f) g::set_eye(0, 0, 0, 0);
+            else g::set_eye(0.f, -2.f * eye_px / W, stereo_conv(), 1.5f);
+        } else if (c.elem != cur_elem) {
+            const Place &p = elem_place[static_cast<size_t>(c.elem)];
+            g::set_screen_map(scr, p.s, p.tx, p.ty);
+            g::set_eye(0, 0, 0, 0);
+            cur_elem = c.elem;
+        }
+        apply_state(r, c);
+        bind_vertices(r, c.verts);
+        C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(c.count), C3D_UNSIGNED_SHORT, c.idx);
+        g::stats.draws++;
+        g::stats.tris += c.count / 3;
+    }
+}
+
+// Black side bars when the picture does not cover the screen (4:3 menus: 320x240 of 400x240).
+void bars(g::Screen scr) {
+    if (s_w >= static_cast<uint32_t>(g::TOP_W) && s_h >= static_cast<uint32_t>(g::TOP_H)) return;
+    g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
+    const uint32_t k = 0xFF000000u;
+    if (off_x > 0) {
+        g::draw_quad(0, 0, off_x, g::TOP_H, k, k, k, k);
+        g::draw_quad(off_x + s_w, 0, g::TOP_W, g::TOP_H, k, k, k, k);
+    }
+    if (off_y > 0) {
+        g::draw_quad(0, 0, g::TOP_W, off_y, k, k, k, k);
+        g::draw_quad(0, off_y + s_h, g::TOP_W, g::TOP_H, k, k, k, k);
+    }
+}
+
+// ---------- race HUD -> bottom screen ----------
+// The race HUD is drawn as screen-space quads at depth exactly 0 (text) or 1/65536 (gauges) with rhw = 1;
+// the gauge needles are small models at those depths inside their dials (desktop hud_record / hud_apply).
+// Elements in the left / right thirds (speed and rev gauges, lap / time / position) move to the bottom
+// screen; centred messages (countdown, GET READY, lap banners, the race-end place) stay on the top.
+void hud_layout() {
+    elem_place.clear();
+    const float W = static_cast<float>(g_w), H = static_cast<float>(g_h);
+    std::vector<size_t> hud;
+    for (size_t i = 0; i < cmds.size(); i++)
+        if (cmds[i].kind == Cmd::Draw && cmds[i].hud) hud.push_back(i);
+    if (hud.empty()) return;
+    const size_t n = hud.size();
+    std::vector<size_t> parent(n);
+    for (size_t i = 0; i < n; i++) parent[i] = i;
+    auto root = [&](size_t i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; };
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = i + 1; j < n; j++) {
+            const Cmd &a = cmds[hud[i]], &b = cmds[hud[j]];
+            if (!a.screen || !b.screen) continue;
+            const float e = 0.5f * std::min(a.y1 - a.y0, b.y1 - b.y0);
+            if (a.x0 - e <= b.x1 && b.x0 - e <= a.x1 && a.y0 - e <= b.y1 && b.y0 - e <= a.y1) parent[root(i)] = root(j);
+        }
+    struct Box { float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; };
+    std::vector<Box> box(n);
+    for (size_t i = 0; i < n; i++) {
+        const Cmd &c = cmds[hud[i]];
+        if (!c.screen) continue;
+        Box &b = box[root(i)];
+        b.x0 = std::min(b.x0, c.x0); b.y0 = std::min(b.y0, c.y0);
+        b.x1 = std::max(b.x1, c.x1); b.y1 = std::max(b.y1, c.y1);
+    }
+    std::vector<bool> member(n, false);
+    for (size_t i = 0; i < n; i++) {
+        const Cmd &c = cmds[hud[i]];
+        if (c.screen) { member[i] = true; continue; }
+        for (size_t r = 0; r < n; r++) {   // a model inside a sprite element (a needle in its dial)
+            const Box &b = box[r];
+            if (b.x1 < b.x0) continue;
+            if (c.x0 >= b.x0 - 1 && c.x1 <= b.x1 + 1 && c.y0 >= b.y0 - 1 && c.y1 <= b.y1 + 1) {
+                parent[i] = r;
+                member[i] = true;
+                break;
+            }
+        }
+    }
+    std::vector<int> elem_of_root(n, -1);
+    for (size_t i = 0; i < n; i++) {
+        if (!member[i]) continue;
+        const size_t r = root(i);
+        const Box &b = box[r];
+        if (b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f) continue;   // fades, backdrops, the race-end place
+        const float cx = (b.x0 + b.x1) * 0.5f;
+        if (cx >= W / 3.f && cx <= W * 2.f / 3.f) continue;              // middle column: stays on top
+        if (elem_of_root[r] < 0) {
+            elem_of_root[r] = static_cast<int>(elem_place.size());
+            // same corner of the bottom screen, 1:1
+            const float cy = (b.y0 + b.y1) * 0.5f;
+            Place p{1.f, 0.f, 0.f};
+            if (cx > W / 2.f) p.tx = static_cast<float>(g::BOT_W) - W;   // right side: keep the distance to the right edge
+            (void)cy;
+            p.ty = 0.f;
+            elem_place.push_back(p);
+        }
+        Cmd &c = cmds[hud[i]];
+        c.bottom = true;
+        c.elem = elem_of_root[r];
+    }
+}
+
+// MOTORACER_3DS_DUMP=<n>: log every command of the n-th race frame (HUD layout work).
+uint32_t race_frames = 0;
+void dump_cmds() {
+    static const long want = getenv("MOTORACER_3DS_DUMP") ? atol(getenv("MOTORACER_3DS_DUMP")) : -1;
+    if (want < 0 || race_frames != static_cast<uint32_t>(want)) return;
+    log("3ds dump: race frame %u, %zu commands\n", race_frames, cmds.size());
+    for (size_t i = 0; i < cmds.size(); i++) {
+        const Cmd &c = cmds[i];
+        if (c.kind != Cmd::Draw) { log("  %3zu %s flags %u argb %08x depth %g\n", i, c.kind == Cmd::Clear ? "CLEAR" : "UPLOAD", c.flags, c.argb, c.depth); continue; }
+        float sz0 = 1e9f, sz1 = -1e9f, r0 = 1e9f, r1 = -1e9f, bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+        for (uint32_t k = 0; k < c.count; k++) {
+            const TLVertex &v = c.verts[c.idx[k]];
+            sz0 = std::min(sz0, v.sz); sz1 = std::max(sz1, v.sz); r0 = std::min(r0, v.rhw); r1 = std::max(r1, v.rhw);
+            bx0 = std::min(bx0, v.sx); bx1 = std::max(bx1, v.sx); by0 = std::min(by0, v.sy); by1 = std::max(by1, v.sy);
+        }
+        log("  %3zu tri %3u box %5.1f..%5.1f x %5.1f..%5.1f sz %.6f..%.6f rhw %.4f..%.4f hud %d scr %d bot %d el %d tex %p | "
+            "z %u%u f%u bl %u %u/%u at %u/%u cull %u tmb %u ck %u\n",
+            i, c.count / 3, bx0, bx1, by0, by1, sz0, sz1, r0, r1, c.hud, c.screen, c.bottom, c.elem, (void *)c.tex,
+            c.st.zen, c.st.zwrite, c.st.zfunc, c.st.blend, c.st.src, c.st.dst, c.st.atest, c.st.aref, c.st.cull, c.st.tmb, c.st.ckey);
+    }
+}
+
+void bottom_background(bool race) {
+    g::set_screen_map(g::BOTTOM, 1.f, 0.f, 0.f, false);
+    if (race) {
+        const uint32_t t = 0xFF203048u, b = 0xFF080C14u;   // dark blue-grey gradient (ARGB)
+        g::draw_quad(0, 0, g::BOT_W, g::BOT_H, t, t, b, b);
+    }
+}
+
+// Renders the recorded commands. present: show them (race: stereo + HUD on the bottom screen);
+// otherwise only bring the top-left target up to date (for a download), nothing shown.
+void render(bool present, bool race) {
+    const uint64_t t0 = svcGetSystemTick();
+    g::frame_begin(present);
+    bury(false);
+    if (present) g::stats.frames++;
+    const float sl = race ? g::slider() : 0.f;
+    const bool stereo = present && race && sl > 0.02f;
+    if (present) g::set_stereo(stereo);
+    if (race) {
+        hud_layout();
+        dump_cmds();
+        race_frames++;
+    }
+    const float sep = stereo_sep() * sl;
+    g::draw_on(g::TOP_LEFT, false);
+    replay(g::TOP_LEFT, Pass::Top, stereo ? -0.5f * sep : 0.f);
+    if (present) bars(g::TOP_LEFT);
+    if (stereo) {
+        g::draw_on(g::TOP_RIGHT, false);
+        replay(g::TOP_RIGHT, Pass::Top, 0.5f * sep);
+        bars(g::TOP_RIGHT);
+    }
+    if (present) {
+        g::draw_on(g::BOTTOM, true, 0x000000FF);
+        bottom_background(race);
+        if (race) replay(g::BOTTOM, Pass::Bottom, 0.f);
+    } else {
+        g::hide_targets();
+        g::stats.flushes++;
+    }
+    g::frame_end();
+    cmds.clear();
+    if (present) {
+        g::arena_flip();
+        rebase_batch();
+        frame_no++;
+    }
+    g::stats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
+    g::stats_tick();
+}
+
+// Linear copy of the top-left target for downloads (RGB565, the screen's portrait layout).
+uint16_t *readback = nullptr;
+
+void download_target() {
+    render(false, false);
+    if (!readback) readback = static_cast<uint16_t *>(linearAlloc(g::TOP_W * g::TOP_H * 2));
+    C3D_FrameBuf &fb = g::target(g::TOP_LEFT)->frameBuf;
+    C3D_SyncDisplayTransfer(static_cast<u32 *>(fb.colorBuf), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
+                            reinterpret_cast<u32 *>(readback), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    // everything submitted so far is done: arena and retired textures are free
+    g::arena_reset_current();
+    rebase_batch();
+    bury(true);
+    // screen pixel (X, Y) is readback[X * 240 + 239 - Y]
+    const float inv = 1.f / scale;
+    (void)inv;
+    std::vector<uint32_t> col(g_w);
+    for (uint32_t x = 0; x < g_w; x++) col[x] = static_cast<uint32_t>(off_x + (x + 0.5f) * scale) * g::TOP_H;
+    for (uint32_t y = 0; y < g_h; y++) {
+        const uint32_t sy = static_cast<uint32_t>(off_y + (y + 0.5f) * scale);
+        uint8_t *row = M + target->mem + y * target->pitch;
+        const uint32_t ro = g::TOP_H - 1 - std::min<uint32_t>(sy, g::TOP_H - 1);
+        for (uint32_t x = 0; x < g_w; x++) memcpy(row + 2 * x, &readback[col[x] + ro], 2);
+    }
+}
+
+}  // namespace
+
+// ---------- dx::gpu ----------
+bool init() {
+    g::init();
+    return true;
+}
+
+void set_target(Surface *s) {
+    init();
+    if (target == s && g_w == s->w && g_h == s->h) return;
+    if (target && target != s && frame_used && !cmds.empty()) render(false, false);
+    target = s;
+    g_w = s->w;
+    g_h = s->h;
+    scale = std::min(1.f, std::min(static_cast<float>(g::TOP_W) / g_w, static_cast<float>(g::TOP_H) / g_h));
+    s_w = static_cast<uint32_t>(g_w * scale + 0.5f);
+    s_h = static_cast<uint32_t>(g_h * scale + 0.5f);
+    off_x = std::floor((g::TOP_W - static_cast<float>(s_w)) * 0.5f);
+    off_y = std::floor((g::TOP_H - static_cast<float>(s_h)) * 0.5f);
+    log("3ds d3d: render target %ux%u -> %ux%u at %.0f,%.0f (scale %.3f)\n", g_w, g_h, s_w, s_h, off_x, off_y, scale);
+}
+
+void execute_buffer_locked(uint32_t, uint32_t) {}
+bool direct_span(uint32_t, uint32_t, DirectSpan *) { return false; }
+bool direct_process(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t *) { return false; }
+void execute_done(uint32_t) {}
+
+uint32_t add_vertices(const TLVertex *verts, uint32_t n) {
+    batch = g::alloc_vertices(n);
+    batch_n = batch ? n : 0;
+    if (batch) memcpy(batch, verts, sizeof(TLVertex) * n);
+    return 0;
+}
+
+void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, const uint16_t *indices, uint32_t ntri) {
+    if (!target || !ntri || !batch) return;
+    prepare();
+    uint16_t *idx = g::alloc_indices(3 * ntri);
+    if (!idx) return;
+    Cmd c;
+    c.verts = batch;
+    c.idx = idx;
+    c.count = 3 * ntri;
+    c.tex = texture ? texture_for(texture) : nullptr;
+    State &s = c.st;
+    s.zen = rs[RS_ZENABLE] ? 1 : 0;
+    s.zwrite = rs[RS_ZWRITEENABLE] ? 1 : 0;
+    s.zfunc = static_cast<uint8_t>(rs[RS_ZFUNC]);
+    s.blend = rs[RS_ALPHABLENDENABLE] ? 1 : 0;
+    s.src = static_cast<uint8_t>(rs[RS_SRCBLEND]);
+    s.dst = static_cast<uint8_t>(rs[RS_DESTBLEND]);
+    s.atest = rs[RS_ALPHATESTENABLE] ? 1 : 0;
+    s.aref = static_cast<uint8_t>(rs[RS_ALPHAREF]);
+    s.cull = static_cast<uint8_t>(rs[RS_CULLMODE]);
+    s.tmb = static_cast<uint8_t>(rs[RS_TEXTUREMAPBLEND]);
+    s.mag = rs[RS_TEXTUREMAG] >= 2;
+    s.min = rs[RS_TEXTUREMIN] >= 2;
+    s.clamp = rs[RS_TEXTUREADDRESS] == 3;
+    s.ckey = rs[RS_COLORKEYENABLE] && c.tex && c.tex->keyed;
+    // indices (relative to the batch) and the HUD test: every vertex at depth 0 or 1/65536
+    bool hud = true, screen = true;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    const uint32_t lim = std::min(nverts, batch_n);
+    for (uint32_t t = 0; t < 3 * ntri; t++) {
+        uint32_t i = base + indices[t];
+        if (indices[t] >= nverts || i >= lim) i = 0;
+        idx[t] = static_cast<uint16_t>(i);
+        if (hud) {
+            const TLVertex &v = batch[i];
+            if (v.sz != 0.f && std::fabs(v.sz - 1.f / 65536.f) > 1e-9f) {
+                hud = false;
+                continue;
+            }
+            if (v.rhw != 1.f) screen = false;
+            x0 = std::min(x0, v.sx); x1 = std::max(x1, v.sx);
+            y0 = std::min(y0, v.sy); y1 = std::max(y1, v.sy);
+        }
+    }
+    c.hud = hud;
+    c.screen = hud && screen;
+    c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
+    cmds.push_back(c);
+}
+
+void clear(uint32_t flags, uint32_t argb, float depth) {
+    if (!target) return;
+    if (flags & 1) pending_argb = argb;
+    if (flags & 2) pending_depth = depth;
+    pending_flags |= flags & 3;
+    if (frame_used) record_pending_clear();
+}
+
+void sync_to_cpu(Surface *s) {
+    if (!s || s != target) return;
+    if (frame_used) {
+        download_target();
+        frame_used = false;
+        cpu_dirty = false;   // the GPU picture and the guest buffer agree now
+    } else {
+        clear_guest();
+    }
+}
+
+void cpu_wrote(Surface *s) {
+    if (s && s == target) cpu_dirty = true;
+}
+
+void surface_destroyed(Surface *s) {
+    if (s->gpu_texture) {
+        auto *t = static_cast<Texture *>(s->gpu_texture);
+        retire(t->data);
+        delete t;
+        s->gpu_texture = nullptr;
+    }
+    if (s == target) {
+        target = nullptr;
+        cmds.clear();
+        frame_used = false;
+    }
+}
+
+bool present_flip(Surface *back) {
+    if (back != target || !frame_used || !target) {
+        if (back == target && target) clear_guest();   // CPU frame: presented from guest memory
+        return false;
+    }
+    if (cpu_dirty) record_upload();
+    render(true, false);
+    frame_used = false;
+    host::count_frame();
+    return true;
+}
+
+bool present_blt(Surface *src, Surface *, int32_t, int32_t, uint32_t, uint32_t) {
+    if (src != target || !frame_used || !target) {
+        if (src == target && target) clear_guest();
+        return false;
+    }
+    if (cpu_dirty) record_upload();
+    static bool first = true;
+    if (first) { first = false; log("3ds d3d: first Blt present (race) at %llu ms\n", (unsigned long long)SDL_GetTicks()); }
+    render(true, true);
+    frame_used = false;
+    host::count_frame();
+    return true;
+}
+
+}  // namespace dx::gpu

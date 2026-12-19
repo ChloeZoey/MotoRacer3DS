@@ -1,0 +1,273 @@
+// citro3d context (docs/notes/30-3ds-port.md, Graphics): see gfx3ds.h.
+#include "gfx3ds.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+#include "runtime.h"
+#include "n3ds_shaders_shbin.h"
+
+using rt::fatal;
+using rt::log;
+
+namespace n3ds_gfx {
+
+uint16_t morton_x[1024], morton_y[1024];
+Stats stats{};
+
+namespace {
+
+constexpr uint32_t TRANSFER_FLAGS =
+    GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+
+bool ready = false, framing = false;
+C3D_RenderTarget *targets[3] = {};
+DVLB_s *dvlb = nullptr;
+shaderProgram_s program;
+int u_mapx = -1, u_mapy = -1, u_eye = -1, u_texm = -1, u_dep = -1;
+float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {};
+bool cur_map_set = false, cur_eye_set = false, cur_texm_set = false;
+bool mirror = false;
+
+// Two per-frame arenas (vertices in the first 3/4, indices in the rest, both allocated upwards so
+// consecutive draws' indices are contiguous).
+constexpr size_t ARENA_BYTES = 2u << 20, ARENA_VTX = ARENA_BYTES / 4 * 3;
+struct Arena {
+    uint8_t *base = nullptr;
+    size_t vtx = 0, idx = ARENA_VTX;
+};
+Arena arenas[2];
+int cur_arena = 0;
+bool arena_warned = false;
+
+uint32_t spread3(uint32_t v) { return (v & 1) | ((v & 2) << 1) | ((v & 4) << 2); }
+
+}  // namespace
+
+void init() {
+    if (ready) return;
+    ready = true;
+    gfxInitDefault();
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
+    targets[TOP_LEFT] = C3D_RenderTargetCreate(TOP_H, TOP_W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    targets[TOP_RIGHT] = C3D_RenderTargetCreate(TOP_H, TOP_W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    targets[BOTTOM] = C3D_RenderTargetCreate(BOT_H, BOT_W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    if (!targets[0] || !targets[1] || !targets[2]) fatal("citro3d: render targets (VRAM) failed");
+    C3D_RenderTargetSetOutput(targets[TOP_LEFT], GFX_TOP, GFX_LEFT, TRANSFER_FLAGS);
+    C3D_RenderTargetSetOutput(targets[TOP_RIGHT], GFX_TOP, GFX_RIGHT, TRANSFER_FLAGS);
+    C3D_RenderTargetSetOutput(targets[BOTTOM], GFX_BOTTOM, GFX_LEFT, TRANSFER_FLAGS);
+
+    dvlb = DVLB_ParseFile(reinterpret_cast<u32 *>(const_cast<uint8_t *>(n3ds_shaders_shbin)), n3ds_shaders_shbin_size);
+    shaderProgramInit(&program);
+    shaderProgramSetVsh(&program, &dvlb->DVLE[0]);
+    C3D_BindProgram(&program);
+    u_mapx = shaderInstanceGetUniformLocation(program.vertexShader, "mapx");
+    u_mapy = shaderInstanceGetUniformLocation(program.vertexShader, "mapy");
+    u_eye = shaderInstanceGetUniformLocation(program.vertexShader, "eye");
+    u_texm = shaderInstanceGetUniformLocation(program.vertexShader, "texm");
+    u_dep = shaderInstanceGetUniformLocation(program.vertexShader, "dep");
+    // depth squeezed into [e, 1 - e] (e = 2^-20: HUD depths 0 and 1/65536 stay apart in 24 bits)
+    const float e = 1.f / 1048576.f;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_dep, e, 1.f - 2.f * e, 0.f, 0.f);
+    set_eye(0, 0, 0, 0);
+    set_texm(1, 1, 0, 0);
+
+    // The game's D3DTLVERTEX records as they are: (sx, sy, sz, rhw), colour, [specular], (tu, tv)
+    C3D_AttrInfo *ai = C3D_GetAttrInfo();
+    AttrInfo_Init(ai);
+    AttrInfo_AddLoader(ai, 0, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(ai, 1, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(ai, 2, GPU_FLOAT, 2);
+    C3D_DepthMap(true, -1.f, 0.f);   // depth buffer = -z / w = d
+
+    for (Arena &a : arenas) {
+        a.base = static_cast<uint8_t *>(linearAlloc(ARENA_BYTES));
+        if (!a.base) fatal("citro3d: vertex arena (linear memory) failed");
+    }
+    for (uint32_t i = 0; i < 1024; i++) {
+        morton_x[i] = static_cast<uint16_t>((i >> 3) * 64 + spread3(i & 7));
+        morton_y[i] = static_cast<uint16_t>(spread3(i & 7) << 1);
+    }
+    log("3ds gfx: citro3d ready (linear free %u KB, VRAM free %u KB)\n", static_cast<unsigned>(linearSpaceFree() >> 10),
+        static_cast<unsigned>(vramSpaceFree() >> 10));
+}
+
+C3D_RenderTarget *target(Screen s) { return targets[s]; }
+
+void frame_begin(bool sync) {
+    init();
+    if (framing) return;
+    C3D_FrameBegin(sync ? C3D_FRAME_SYNCDRAW : 0);
+    framing = true;
+    cur_map_set = cur_eye_set = cur_texm_set = false;
+}
+
+void frame_end() {
+    if (!framing) return;
+    C3D_FrameEnd(0);
+    framing = false;
+}
+
+bool in_frame() { return framing; }
+
+void draw_on(Screen s, bool clear, uint32_t rgba) {
+    if (clear) {
+        C3D_FrameSplit(0);   // memory fills run in the GPU queue, after the draws submitted so far
+        C3D_RenderTargetClear(targets[s], C3D_CLEAR_ALL, rgba, 0xFFFFFFu);
+    }
+    C3D_FrameDrawOn(targets[s]);
+}
+
+void hide_targets() {
+    for (C3D_RenderTarget *t : targets) t->used = false;
+}
+
+dx::gpu::TLVertex *alloc_vertices(uint32_t n) {
+    Arena &a = arenas[cur_arena];
+    const size_t bytes = static_cast<size_t>(n) * sizeof(dx::gpu::TLVertex);
+    if (a.vtx + bytes > ARENA_VTX) {
+        if (!arena_warned) { arena_warned = true; log("3ds gfx: vertex arena full (%u vertices dropped)\n", n); }
+        return nullptr;
+    }
+    auto *p = reinterpret_cast<dx::gpu::TLVertex *>(a.base + a.vtx);
+    a.vtx += bytes;
+    return p;
+}
+
+uint16_t *alloc_indices(uint32_t n) {
+    Arena &a = arenas[cur_arena];
+    const size_t bytes = static_cast<size_t>(n) * 2;
+    if (a.idx + bytes > ARENA_BYTES) {
+        if (!arena_warned) { arena_warned = true; log("3ds gfx: index arena full\n"); }
+        return nullptr;
+    }
+    auto *p = reinterpret_cast<uint16_t *>(a.base + a.idx);
+    a.idx += bytes;
+    return p;
+}
+
+void arena_flip() {
+    cur_arena ^= 1;
+    arena_reset_current();
+}
+
+void arena_reset_current() {
+    arenas[cur_arena].vtx = 0;
+    arenas[cur_arena].idx = ARENA_VTX;
+}
+
+void set_map(const float mx[3], const float my[3]) {
+    const float m[6] = {mx[0], mx[1], mx[2], my[0], my[1], my[2]};
+    if (cur_map_set && !memcmp(m, cur_map, sizeof m)) return;
+    memcpy(cur_map, m, sizeof m);
+    cur_map_set = true;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_mapx, mx[0], mx[1], mx[2], 0.f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_mapy, my[0], my[1], my[2], 0.f);
+    mirror = (mx[0] * my[1] - mx[1] * my[0]) < 0.f;
+}
+
+void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres) {
+    // The screens are portrait framebuffers: clip x runs down the visible picture (top = +1), clip y
+    // runs right to left (left = +1) — the layout Mtx_OrthoTilt produces.
+    const float W = s == BOTTOM ? static_cast<float>(BOT_W) : static_cast<float>(TOP_W);
+    const float H = static_cast<float>(TOP_H);
+    const float c = d3d_centres ? 0.5f : 0.f;   // Direct3D 5 pixel centres are at integer coordinates
+    const float mx[3] = {0.f, -2.f * scale / H, 1.f - 2.f * (oy + c * scale) / H};
+    const float my[3] = {-2.f * scale / W, 0.f, 1.f - 2.f * (ox + c * scale) / W};
+    set_map(mx, my);
+}
+
+bool map_mirrors() { return mirror; }
+
+void set_eye(float ex, float ey, float conv, float pop) {
+    const float e[4] = {ex, ey, conv, pop};
+    if (cur_eye_set && !memcmp(e, cur_eye, sizeof e)) return;
+    memcpy(cur_eye, e, sizeof e);
+    cur_eye_set = true;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye, ex, ey, conv, pop);
+}
+
+void set_texm(float su, float sv, float ou, float ov) {
+    const float t[4] = {su, sv, ou, ov};
+    if (cur_texm_set && !memcmp(t, cur_texm, sizeof t)) return;
+    memcpy(cur_texm, t, sizeof t);
+    cur_texm_set = true;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_texm, su, sv, ou, ov);
+}
+
+namespace {
+uint32_t state_epoch_v = 1;
+}
+void state_dirty() { state_epoch_v++; }
+
+void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c_tr, uint32_t c_bl, uint32_t c_br,
+               C3D_Tex *tex, float u0, float v0, float u1, float v1) {
+    dx::gpu::TLVertex *v = alloc_vertices(4);
+    uint16_t *idx = alloc_indices(6);
+    if (!v || !idx) return;
+    v[0] = {x0, y0, 0.f, 1.f, c_tl, 0, u0, v0};
+    v[1] = {x1, y0, 0.f, 1.f, c_tr, 0, u1, v0};
+    v[2] = {x0, y1, 0.f, 1.f, c_bl, 0, u0, v1};
+    v[3] = {x1, y1, 0.f, 1.f, c_br, 0, u1, v1};
+    const uint16_t q[6] = {0, 1, 2, 2, 1, 3};
+    memcpy(idx, q, sizeof q);
+    C3D_BufInfo *bi = C3D_GetBufInfo();
+    BufInfo_Init(bi);
+    BufInfo_Add(bi, v, sizeof(dx::gpu::TLVertex), 4, 0x2C10);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    if (tex) {
+        C3D_TexBind(0, tex);
+        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+    } else {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    }
+    for (int i = 1; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+    set_eye(0, 0, 0, 0);
+    set_texm(1, 1, 0, 0);
+    C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, idx);
+    state_dirty();
+}
+
+float slider() { return osGet3DSliderState(); }
+
+void set_stereo(bool on) {
+    static int cur = -1;
+    if (cur == static_cast<int>(on)) return;
+    cur = on;
+    gfxSet3D(on);
+}
+
+uint32_t tile_offset(uint32_t x, uint32_t y, uint32_t w) {
+    return ((y >> 3) * (w >> 3)) * 64 + morton_x[x] + morton_y[y & 7];
+}
+
+void stats_tick() {
+    static const bool on = getenv("MOTORACER_GPU_STATS") || getenv("MOTORACER_PROF");
+    static uint64_t last = 0;
+    static uint64_t frames_at = 0;
+    if (!on) return;
+    const uint64_t now = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
+    if (!last) last = now;
+    if (now - last < 5000) return;
+    const double secs = static_cast<double>(now - last) / 1000.0;
+    last = now;
+    (void)frames_at;
+    log("3ds gpu: %.1f fps | draws %u tris %u clears %u flushes %u texconv %u | present cpu %.2f ms/frame, "
+        "c3d cpu %.2f ms gpu %.2f ms | linear free %u KB\n",
+        stats.frames / secs, stats.draws, stats.tris, stats.clears, stats.flushes, stats.tex_converts,
+        stats.frames ? stats.cpu_present_us / 1000.0 / stats.frames : 0.0, C3D_GetProcessingTime(),
+        C3D_GetDrawingTime(), static_cast<unsigned>(linearSpaceFree() >> 10));
+    stats = Stats{};
+}
+
+}  // namespace n3ds_gfx

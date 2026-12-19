@@ -1,0 +1,76 @@
+; Direct3D 5 pre-transformed vertices (D3DTLVERTEX) -> PICA200 clip space (docs/notes/30-3ds-port.md, Graphics).
+;
+; The vertex buffer holds the game's 32-byte TLVERTEX records unchanged:
+;   v0 = (sx, sy, sz, rhw)   screen position in game pixels, linear depth sz, 1/w
+;   v1 = colour bytes B, G, R, A (0..255)
+;   v2 = (tu, tv)
+; Output: clip position with w = 1/rhw (perspective-correct texturing), the screen position mapped by
+; two affine rows (mapx, mapy: game pixels -> clip x / y of the render target, which also handles the
+; 3DS's rotated framebuffers), depth = sz (screen-linear like Direct3D) squeezed into [e, 1-e] so it
+; never touches the near / far clip planes, plus a per-eye horizontal parallax for stereoscopic 3D:
+;   clip.xy += eye.xy * (1 - min(conv / sz, eye.w))    (conv = eye.z: the convergence depth)
+; which is exact for planar triangles (1/sz is screen-linear). eye.xy = 0 draws flat.
+
+.fvec mapx      ; clip.x = mapx.x * sx + mapx.y * sy + mapx.z
+.fvec mapy      ; clip.y = mapy.x * sx + mapy.y * sy + mapy.z
+.fvec eye       ; xy: this eye's clip offset at infinity, z: convergence sz, w: largest conv / sz (pop-out limit)
+.fvec texm      ; uv = (tu, tv) * texm.xy + texm.zw
+.fvec dep       ; x: depth offset e, y: depth scale (1 - 2e)
+
+.constf k0(0.0, 1.0, 0.00392156862745098, 0.000001)
+.constf k1(0.00000001, 0.0, 0.0, 0.0)
+.alias zeros k0.xxxx
+.alias ones k0.yyyy
+.alias inv255 k0.zzzz
+.alias tiny_sz k0.wwww
+.alias tiny_rhw k1.xxxx
+
+.out opos position
+.out oclr color
+.out otc0 texcoord0
+
+.alias inpos v0
+.alias inclr v1
+.alias intc v2
+
+.proc main
+	; (sx, sy, 1)
+	mov r0.xy, inpos.xy
+	mov r0.z, ones
+	mov r0.w, zeros
+	dp3 r1.x, mapx, r0
+	dp3 r1.y, mapy, r0
+
+	; stereo parallax from the linear depth
+	max r2.x, tiny_sz, inpos.z
+	rcp r2.x, r2.x
+	mul r2.x, eye.z, r2.x
+	min r2.x, eye.w, r2.x
+	add r2.x, ones, -r2.x
+	mul r3.xy, eye.xy, r2.xx
+	add r1.xy, r1.xy, r3.xy
+
+	; depth d = e + clamp(sz, 0, 1) * (1 - 2e); PICA keeps -w <= z <= 0, depth buffer = -z/w
+	max r2.y, zeros, inpos.z
+	min r2.y, ones, r2.y
+	mul r2.y, dep.y, r2.y
+	add r2.y, dep.x, r2.y
+	mov r1.z, -r2.y
+
+	; w = 1 / rhw
+	max r2.z, tiny_rhw, inpos.w
+	rcp r2.z, r2.z
+	mul r1.xyz, r1.xyz, r2.zzz
+	mov r1.w, r2.z
+	mov opos, r1
+
+	; colour: BGRA bytes -> RGBA 0..1
+	mul oclr, inv255, inclr.zyxw
+
+	; texture coordinates (texture padded to a power of two, half-texel nudges)
+	mul r4.xy, texm.xy, intc.xy
+	add r4.xy, texm.zw, r4.xy
+	mov r4.zw, zeros
+	mov otc0, r4
+	end
+.end

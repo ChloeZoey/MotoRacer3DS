@@ -85,7 +85,9 @@ const std::vector<Mode> kModes169Base = {{320, 240},  {512, 384},   {640, 480},
 // 480x270, the PSP screen; selected with 16/9 MODE on and never saved to recomp_state.txt.
 // The 3DS build uses the same mechanism with its own mode (HANDHELD_MODE: the top screen's band).
 #ifdef __3DS__
-constexpr uint32_t HANDHELD_W = 400, HANDHELD_H = 300;   // 16:9 band 400x225 (docs/notes/30-3ds-port.md)
+// 400x300 with its band made 400x240 (game_hook_band): the whole top screen, square pixels, the same
+// horizontal field of view as the 16:9 band with 7.5 more rows above and below (docs/notes/30-3ds-port.md)
+constexpr uint32_t HANDHELD_W = 400, HANDHELD_H = 300, HANDHELD_BAND = 240;
 #else
 constexpr uint32_t HANDHELD_W = 480, HANDHELD_H = 360;
 #endif
@@ -384,6 +386,10 @@ extern "C" void game_hook_band(void) {
     if (!active()) return;
     Mode m{R.ebp, R.edi};
     if (is_1610(m)) R.eax = band_height(m);
+#ifdef __3DS__
+    static const uint32_t band = getenv("MOTORACER_3DS_BAND") ? static_cast<uint32_t>(atoi(getenv("MOTORACER_3DS_BAND"))) : HANDHELD_BAND;
+    if (m.w == HANDHELD_W && m.h == HANDHELD_H && band >= 200 && band <= HANDHELD_H) R.eax = band;
+#endif
 }
 
 // Speedometer: F7 in a race (key handler 0x431250, case at 0x432107) cycles "CounterType" 1 -> 2 ->

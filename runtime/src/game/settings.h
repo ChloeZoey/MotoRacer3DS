@@ -54,7 +54,11 @@ struct Settings {
     bool nearest = false;
     bool integer_scale = false;
     bool vsync = true;
+#ifdef __3DS__
+    int frame_rate = -2;   // 3DS: 60 fps with the fixed 30 Hz race logic interpolated (docs/notes/30-3ds-port.md)
+#else
     int frame_rate = 0;   // 0 = the game's own limit, -1 = unlimited, -2 = display refresh rate, else fps
+#endif
     int game_frame_cap = 30;   // the game's limit from -FrameRateMax<n> (0 = none; 30 without it)
     bool d3d = true;
     int render_scale = 0;   // 0 = auto
