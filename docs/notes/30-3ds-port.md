@@ -299,3 +299,42 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   list reuse above would halve it.
 - `sync_to_cpu` downloads (mixed CPU / GPU menu frames) not visually verified; old 3DS untested.
 - `MOTORACER_3DS_CULL_FLIP` (dev) flips the cull mapping if a model is seen inside out.
+
+## CPU speed (2026-12-19)
+Goal: a solid 60 fps race on a New 3DS. First hardware log (owner, 3ds 438afdd): race 48-60 fps,
+16.8-20.9 ms per frame; per frame ~5 ms present, ~3.4 ms "game code (translated)", ~1.4 ms D3D
+Execute, ~6-8 ms the render natives (faces + faces2 ~2-2.4, transform 0.7-1.1, flush vertex loops
+0.8, states 0.6, flush polygon 0.6, polygon setup 0.6-0.9), GPU 9-11 ms in the dips. Hardware runs
+the race ~2x faster than Azahar (Azahar's timing is roughly an instruction count): judge rankings by
+hardware logs, instruction-count changes by Azahar.
+- Per race frame (Azahar, Speed Bay start, 23 opponents): ~165 transforms (~5,100 vertices), ~170
+  face-loop calls testing ~5,800 faces, ~1,180 polygons set up.
+- Interpolation (`fixed_step.cpp`): `interp_apply` searched the whole list of blended dwords (~3,500)
+  once per bike / camera group on every draw (~70 K compares a frame); now from the group's first
+  dword, and the layout is rebuilt only when the bike count changes. This host work counted as
+  "game code (translated)" (`MOTORACER_PROF_FUNCS` showed it under the race frame `0x47d660`):
+  Azahar 3.6 -> 1.4 ms per frame.
+- fistp (`F_TO_I32`) on ARM VFP: `vcvtr.s32.f32` (round per FPSCR: the game thread keeps round to
+  nearest) / plain conversion for truncation, instead of newlib's software `rintf`. Bit-identical (a
+  float near +-2^31 is already an integer, so the range test before rounding equals the one after).
+- Faces natives (`0x49b7f0` / `0x49c110`): each x87 compare is one VFP compare (the status word is
+  made from the last compare's operands only where it is read: before the polygon-setup calls and at
+  the end); the face counter, near plane, screen rectangle and clip switch stay in registers between
+  calls (written back before / re-read after each); PLD of the face after next (hardware: records
+  are 64 bytes = two 32-byte lines). Transform: one compare for the near plane, vcvtr inline.
+  Azahar: faces2 5.3 -> 4.0, faces 3.9 -> 3.0, transform 2.9 -> 1.6 ms per frame.
+- AiLod default on (as the PSP): only bikes beyond drawing range are updated less often.
+- Azahar scripted race (the same run): 38.5 -> 32.1 ms per frame (26 -> 31 fps).
+- `MOTORACER_PROF` also logs `fixed step: logic X ms (max), its draw Y (max), both max Z; draw-only W`
+  every 5 s: at 60 fps the logic runs on every other frame, and a logic frame must fit its step and
+  its draw in 16.7 ms (the average hides that). Azahar (30 fps: every frame a logic frame): logic
+  ~3.2-3.6 ms, max 7.4.
+- `MOTORACER_NATIVE_CHECK_FROM=<ms>` (dev): with `MOTORACER_NATIVE=check`, check mode starts only
+  after that time (Azahar is too slow to reach a race with every menu native checked); 72000 reaches
+  the scripted race. 0 mismatches.
+- Tried, not kept: LTO for the game code (`MOTORACER_LTO`): no change in Azahar, text 4.8 -> 5.9 MB
+  (worse for the 16 KB I-cache). The natives' VFP loops already compile well at -O2 in ARM mode
+  (ARMv6K has no Thumb-2; devkitARM's default is ARM).
+- Next: a hardware log of this build (the step / draw split); a `MOTORACER_PROF_FUNCS` build on
+  hardware to rank the translated functions there (they are I-cache bound on hardware, unlike in
+  Azahar); then `-Os` for the game code as a hardware A/B; the D3D Execute parser (~1.4 ms).
