@@ -597,13 +597,7 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
             g::set_eye(0, 0, 0, 0);
             cur_elem = c.elem;
         }
-        if (!top && elem_place[static_cast<size_t>(c.elem)].s != std::floor(elem_place[static_cast<size_t>(c.elem)].s) && c.tex) {
-            Cmd f = c;   // a HUD group enlarged by a fraction: filtered, so the glyphs stay even
-            f.st.mag = f.st.min = 1;
-            apply_state(r, f);
-        } else {
-            apply_state(r, c);
-        }
+        apply_state(r, c);   // the game's own filter: the HUD is point-sampled, at integer scales only
         bind_vertices(r, c.verts);
         C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(c.count), C3D_UNSIGNED_SHORT, c.idx);
         g::rstats.draws++;
@@ -676,7 +670,7 @@ void hud_layout() {
     }
     // Corner elements, grouped by screen region (left / right column x top / middle / bottom row): a
     // group keeps its own layout and is scaled about its corner of the bottom screen. The largest scale of
-    // 2, 1.5, 1 that overlaps nothing placed so far (nor the 1:1 boxes of the groups still to place) is
+    // 2, 1 that overlaps nothing placed so far (nor the 1:1 boxes of the groups still to place) is
     // taken, in the order: gauges (bottom right), bottom left, top left, top right, the middle rows.
     struct Group { Box b; bool used = false; Place p{1.f, 0.f, 0.f}; };
     Group groups[6];
@@ -717,18 +711,21 @@ void hud_layout() {
         groups[k].b = sticky[k];
         groups[k].used = sticky_used[k];
     }
-    const float BW = static_cast<float>(g::BOT_W), BH = static_cast<float>(g::BOT_H), M = 3.f;
+    // M: margin to the screen edges (every scale, so the groups line up)
+    const float BW = static_cast<float>(g::BOT_W), BH = static_cast<float>(g::BOT_H), M = 4.f;
     auto place = [&](int gi, float k, Box *out) {
         const Group &gr = groups[gi];
         const bool right = gi >= 3;
         const int row = gi % 3;
         Place p{k, 0.f, 0.f};
         // anchors: the band's corner / edge -> the bottom screen's (with a small margin when enlarged)
-        const float ax = right ? W : 0.f, bx = right ? BW - (k > 1.f ? M : 0.f) : (k > 1.f ? M : 0.f);
-        const float ay = row == 0 ? 0.f : row == 2 ? H : (gr.b.y0 + gr.b.y1) * 0.5f;
-        const float by = row == 0 ? (k > 1.f ? M : 0.f) : row == 2 ? BH - (k > 1.f ? M : 0.f) : ay * BH / H;
-        p.tx = bx - ax * k;
-        p.ty = by - ay * k;
+        // anchored by the group's own box (not the band's edge: the gauges' box does not reach it), whole
+        // pixels so every texel stays k x k pixels
+        const float ax = right ? gr.b.x1 : gr.b.x0, bx = right ? BW - M : M;
+        const float ay = row == 0 ? gr.b.y0 : row == 2 ? gr.b.y1 : (gr.b.y0 + gr.b.y1) * 0.5f;
+        const float by = row == 0 ? M : row == 2 ? BH - M : ay * BH / H;
+        p.tx = std::round(bx - ax * k);
+        p.ty = std::round(by - ay * k);
         out->x0 = gr.b.x0 * k + p.tx; out->x1 = gr.b.x1 * k + p.tx;
         out->y0 = gr.b.y0 * k + p.ty; out->y1 = gr.b.y1 * k + p.ty;
         return p;
@@ -741,13 +738,32 @@ void hud_layout() {
     for (int oi = 0; oi < 6; oi++) {
         const int gi = order[oi];
         if (!groups[gi].used) continue;
-        static const float ks[3] = {2.f, 1.5f, 1.f};
+        // integer scales only: a point-sampled 1.5x makes uneven texels, a filtered one blurs and pulls in
+        // the atlas neighbours
+        static const float ks[2] = {2.f, 1.f};
+        bool first = placed.empty();   // the gauges (placed first) take 2x whenever it fits the screen
         for (float k : ks) {
             Box bb;
-            const Place p = place(gi, k, &bb);
+            Place p = place(gi, k, &bb);
             bool ok = k == 1.f || (bb.x0 >= 0 && bb.x1 <= BW && bb.y0 >= 0 && bb.y1 <= BH);
             for (const Box &o : placed) ok = ok && (k == 1.f || !overlap(bb, o));
-            for (int oj = oi + 1; oj < 6 && ok && k > 1.f; oj++) {
+            if (k == 1.f) {
+                // 1:1 and still in the way of a group placed before (a transient list next to the 2x
+                // gauges): slid towards the middle row until it is free, if it can be
+                auto hits = [&](const Box &b) {
+                    for (const Box &o : placed) if (overlap(b, o)) return true;
+                    return false;
+                };
+                const int row = gi % 3;
+                const float dir = row == 2 ? -2.f : 2.f;
+                for (float dy = dir; hits(bb) && std::fabs(dy) < BH; dy += dir) {
+                    Box t = bb;
+                    t.y0 += dy; t.y1 += dy;
+                    if (t.y0 < 0 || t.y1 > BH) break;
+                    if (!hits(t)) { bb = t; p.ty += dy; }
+                }
+            }
+            for (int oj = oi + 1; oj < 6 && ok && k > 1.f && !first; oj++) {
                 if (!groups[order[oj]].used) continue;
                 Box ob;
                 place(order[oj], 1.f, &ob);
