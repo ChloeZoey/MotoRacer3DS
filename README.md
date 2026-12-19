@@ -1,13 +1,13 @@
 # Moto Racer Recomp
 
 [![Download](https://img.shields.io/github/v/release/segovia-no/MotoRacerRecomp?include_prereleases&label=download)](https://github.com/segovia-no/MotoRacerRecomp/releases)
-![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20PSP-blue)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20PSP%20%7C%203DS-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Website](https://img.shields.io/badge/website-segovia--no.github.io-orange)](https://segovia-no.github.io/MotoRacerRecomp/)
 
 ![Moto Racer Recomp: a race on Speed Bay in widescreen at 2560x1600](site/img/race.jpg)
 
-Play **Moto Racer** (Delphine Software, 1997) natively on modern Macs, Windows and Linux PCs, the **Steam Deck** and the **PSP**: in widescreen, at up to 4K, with a gamepad.
+Play **Moto Racer** (Delphine Software, 1997) natively on modern Macs, Windows and Linux PCs, the **Steam Deck**, the **PSP** and the **Nintendo 3DS** (in development): in widescreen, at up to 4K, with a gamepad.
 
 This is a *static recompilation*: the original Windows game executable from your GOG copy is translated to C and compiled into a native program on your own computer, linked against a small runtime that re-implements the Windows, DirectDraw/Direct3D, DirectSound and CD-audio parts the game needs. No emulator, no Wine.
 
@@ -18,10 +18,11 @@ This is a *static recompilation*: the original Windows game executable from your
 |---|---|
 | **Mac** (Apple Silicon), **Windows** 10/11, **Steam Deck / Linux** (x86-64) | Download the package for your system from the [Releases page](https://github.com/segovia-no/MotoRacerRecomp/releases), put the GOG installer in your Downloads folder, unpack the download and start Moto Racer. The first start unpacks the game and builds it on your computer (a minute or two, once). |
 | **PSP** (every model, custom firmware) | Build the PSP package on a Mac, Linux or Windows PC from your installer — `./setup.sh --psp` (macOS / Linux) or `setup.cmd --psp` (Windows) in the source folder — then copy `build/psp-hw/PSP` to the memory stick. Races run at about 25–30 fps. |
+| **Nintendo 3DS** (custom firmware, in development) | Build the SD-card folder on Linux or a Mac from your installer — `./setup.sh --3ds` in the source folder (needs podman or Docker) — then copy `build/3ds-sd/3ds` to the SD card and start it from the Homebrew Launcher. |
 
 Where things go: on **Windows, Linux and the Steam Deck** everything stays inside the MotoRacer folder you unpacked — the game files (`game/`), the compiled game code (`gamecode/`), saves, settings and logs — so you can keep it anywhere, and updating means unpacking the new version over it. On the **Mac** the app keeps them in `~/Library/Application Support/MotoRacerRecomp`.
 
-Details for each platform, updating and uninstalling: **[Install guide](docs/guides/install.md)** · PSP: **[PSP guide](docs/guides/psp-build.md)**.
+Details for each platform, updating and uninstalling: **[Install guide](docs/guides/install.md)** · PSP: **[PSP guide](docs/guides/psp-build.md)** · 3DS: **[3DS guide](docs/guides/3ds-build.md)**.
 
 ## Documentation
 | | |
@@ -30,6 +31,7 @@ Details for each platform, updating and uninstalling: **[Install guide](docs/gui
 | [Playing](docs/guides/playing.md) | features, controls (keyboard, gamepad, PSP), settings |
 | [Troubleshooting](docs/guides/troubleshooting.md) | logs, reinstalling game files, resetting settings |
 | [PSP](docs/guides/psp-build.md) | building and installing the PSP version, PSP controls |
+| [3DS](docs/guides/3ds-build.md) | building and installing the Nintendo 3DS version (in development) |
 | [Building from source](docs/dev/building.md) | setup scripts, building by hand, developer aids |
 | [Architecture](docs/dev/architecture.md) | how the recompiler and runtime work, repository layout |
 | [PSP development](docs/dev/psp.md) | the PSP port: building by hand, testing in PPSSPP and on hardware, profiling |
@@ -39,7 +41,7 @@ Details for each platform, updating and uninstalling: **[Install guide](docs/gui
 Found a bug or have an idea? [Open an issue](https://github.com/segovia-no/MotoRacerRecomp/issues/new/choose): say which version and platform, and what happened. Pull requests are welcome from forks: see **[CONTRIBUTING.md](CONTRIBUTING.md)** for building, testing and the few rules (above all: no game files in the repository).
 
 ## Distribution and legal
-The downloads on the Releases page contain only the runtime and the build tools — no game code, no game assets and nothing translated from `game.EXE`. The game code is made on each player's computer from their own GOG copy. What that produces — the game files and the compiled game code in the data folder (`gamecode`), and for source builds the generated C in `build/cmake/gen/`, the `motoracer` binary, `MotoRacer.app` and the PSP package — contains code translated from your `game.EXE` and must **not** be redistributed.
+The downloads on the Releases page contain only the runtime and the build tools — no game code, no game assets and nothing translated from `game.EXE`. The game code is made on each player's computer from their own GOG copy. What that produces — the game files and the compiled game code in the data folder (`gamecode`), and for source builds the generated C in `build/cmake/gen/`, the `motoracer` binary, `MotoRacer.app`, the PSP package and the 3DS SD-card folder and `.cia` — contains code translated from your `game.EXE` and must **not** be redistributed.
 
 The recompiler, runtime and documentation are released under the [MIT License](LICENSE); the license does not cover Moto Racer itself or anything generated from it.
 

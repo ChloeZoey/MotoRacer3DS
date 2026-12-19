@@ -139,8 +139,8 @@ Done. Copy the folder
     $OUT/3ds
 to the root of your 3DS's SD card (merge it with the 3ds folder there), so that the card has
     3ds/MotoRacer/MotoRacer.3dsx  and  3ds/MotoRacer/game/game.EXE
-Then start the Homebrew Launcher (Luma3DS: L + Down + Select, Miscellaneous options > Switch the
-hb. title to the current app, or the Homebrew Launcher title) and choose Moto Racer.
+Then start the Homebrew Launcher (with Luma3DS: from Download Play, see 3ds.hacks.guide) and choose
+Moto Racer. Guide and controls: docs/guides/3ds-build.md.
 EOF
 if [ -f "$OUT/cias/MotoRacer.cia" ]; then cat <<EOF
 The installable version is $OUT/cias/MotoRacer.cia: copy it to the SD card and install it with FBI
