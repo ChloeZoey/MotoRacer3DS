@@ -92,6 +92,14 @@ bool job_running = false;
 void *running_arg = nullptr;               // the running job's argument
 bool async_on = false;
 Thread render_thread = nullptr;
+bool render_stop = false;                  // exit: the render thread leaves its loop (under job_lock)
+volatile bool watchdog_stop = false;
+Thread watchdog_thread = nullptr;
+uint32_t lost_wakeups = 0;                 // render thread: a queued job found only by a wait's timeout
+// Every wait on job_cv has a timeout and re-tests its condition: a wakeup that never arrives (the
+// hardware hang "game thread in post, render thread idle", 2026-12-19) costs at most this much instead
+// of hanging the game. The render thread counts the jobs it found that way (logged with the GPU stats).
+constexpr s64 JOB_WAIT_NS = 20000000;      // 20 ms
 
 uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
 
@@ -229,15 +237,18 @@ void watchdog_main(void *) {
     uint32_t last = frames_out;
     int still = 0;
     bool written = false;
-    for (;;) {
+    while (!watchdog_stop) {
         svcSleepThread(500000000LL);
+        if (watchdog_stop) break;
         if (frames_out != last || apt_suspended) { last = frames_out; still = 0; written = false; continue; }
         if (++still < 20 || written) continue;
         written = true;
         const bool render_stuck = async_on && strcmp(const_cast<const char *>(stage_render), "idle") != 0;
         if (FILE *f = fopen("sdmc:/3ds/MotoRacer/hang.txt", "a")) {
-            fprintf(f, "no frame for 10 s after %lu frames: game thread at \"%s\", render thread at \"%s\", async %d\n",
-                    static_cast<unsigned long>(frames_out), stage_game, stage_render, async_on ? 1 : 0);
+            fprintf(f, "no frame for 10 s after %lu frames: game thread at \"%s\", render thread at \"%s\", async %d, "
+                   "job queued %d running %d, lost wakeups %lu\n",
+                    static_cast<unsigned long>(frames_out), stage_game, stage_render, async_on ? 1 : 0,
+                    job_fn != nullptr, job_running ? 1 : 0, static_cast<unsigned long>(lost_wakeups));
             fclose(f);
         }
         if (render_stuck) {
@@ -255,7 +266,12 @@ void render_main(void *) {
     in_render_thread = true;
     for (;;) {
         LightLock_Lock(&job_lock);
-        while (!job_fn) CondVar_Wait(&job_cv, &job_lock);
+        while (!job_fn && !render_stop)
+            if (CondVar_WaitTimeout(&job_cv, &job_lock, JOB_WAIT_NS) && job_fn) lost_wakeups++;
+        if (!job_fn) {   // render_stop
+            LightLock_Unlock(&job_lock);
+            break;
+        }
         void (*fn)(void *) = job_fn;
         void *arg = job_arg;
         job_fn = nullptr;
@@ -305,7 +321,7 @@ void start_render_thread() {
     LightLock_Init(&job_lock);
     CondVar_Init(&job_cv);
     aptHook(&apt_cookie, apt_hook, nullptr);
-    threadCreate(watchdog_main, nullptr, 8 * 1024, 0x19, -2, true);
+    watchdog_thread = threadCreate(watchdog_main, nullptr, 8 * 1024, 0x19, -2, false);
     // New 3DS: on by default. MOTORACER_3DS_SYNC=1 replays on the game thread; so does a start after the
     // watchdog saw the render thread hang (RENDER_HANG), unless MOTORACER_3DS_ASYNC=1 forces it on.
     // (The render thread was off for one build after a GPU hang at the first frame on a New 3DS; that hang
@@ -335,9 +351,33 @@ void start_render_thread() {
     // MOTORACER_3DS_RENDER_PRIO (dev): another priority (0x20 was the first one: below the audio).
     const char *pe = getenv("MOTORACER_3DS_RENDER_PRIO");
     const int prio = pe ? static_cast<int>(strtol(pe, nullptr, 0)) : 0x18;
-    render_thread = threadCreate(render_main, nullptr, 32 * 1024, prio, 2, true);
+    render_thread = threadCreate(render_main, nullptr, 32 * 1024, prio, 2, false);
     async_on = render_thread != nullptr;
     log("3ds gfx: render thread %s (priority 0x%x)\n", async_on ? "on core 2 (MOTORACER_3DS_SYNC=1 turns it off)" : "failed: replay on the game thread", prio);
+}
+
+// At exit (atexit, registered at init): libctru frees the application and linear heaps and returns to
+// the Homebrew Launcher. Our threads' stacks are in that heap, and the GPU must not be reading the arenas
+// or writing the framebuffers then: the render thread finishes and ends, the watchdog ends, then citro3d
+// and gfx shut down (gfxExit also ends GSP's event thread, which runs the timeline callbacks).
+void shutdown() {
+    watchdog_stop = true;
+    if (async_on && render_thread) {
+        drain();
+        LightLock_Lock(&job_lock);
+        render_stop = true;
+        CondVar_Broadcast(&job_cv);
+        LightLock_Unlock(&job_lock);
+        if (R_SUCCEEDED(threadJoin(render_thread, 2000000000ULL))) threadFree(render_thread);
+        render_thread = nullptr;
+        async_on = false;
+    }
+    if (watchdog_thread && R_SUCCEEDED(threadJoin(watchdog_thread, 1000000000ULL))) threadFree(watchdog_thread);
+    watchdog_thread = nullptr;
+    if (framing) return;   // exit inside a frame on this thread: leave citro3d as it is
+    C3Di_RenderQueueWaitDone();
+    C3D_Fini();
+    gfxExit();
 }
 
 uint32_t spread3(uint32_t v) { return (v & 1) | ((v & 2) << 1) | ((v & 4) << 2); }
@@ -411,6 +451,7 @@ void init() {
         if (!q) fatal("citro3d: quad arena (linear memory) failed");
     }
     start_render_thread();
+    atexit(shutdown);
     if (early_chunk()) log("3ds gfx: early submission: a command list to the GPU every %d draws (MOTORACER_3DS_EARLY=0 turns it off)\n", early_chunk());
     else log("3ds gfx: early submission off\n");
     for (uint32_t i = 0; i < 1024; i++) {
@@ -466,11 +507,12 @@ void post(void (*fn)(void *), void *arg) {
     const uint64_t t0 = now_us();
     STAGE("post: waiting for the render thread");
     LightLock_Lock(&job_lock);
-    while (job_fn) CondVar_Wait(&job_cv, &job_lock);
+    while (job_fn) CondVar_WaitTimeout(&job_cv, &job_lock, JOB_WAIT_NS);
     job_fn = fn;
     job_arg = arg;
     CondVar_Broadcast(&job_cv);
     LightLock_Unlock(&job_lock);
+    STAGE("game code (after post)");   // (a stage left at "post: waiting" read as a hang inside post)
     game_wait_us += now_us() - t0;
 }
 
@@ -479,8 +521,9 @@ void wait_job(void *arg) {
     const uint64_t t0 = now_us();
     STAGE("wait_job");
     LightLock_Lock(&job_lock);
-    while ((job_fn && job_arg == arg) || (job_running && running_arg == arg)) CondVar_Wait(&job_cv, &job_lock);
+    while ((job_fn && job_arg == arg) || (job_running && running_arg == arg)) CondVar_WaitTimeout(&job_cv, &job_lock, JOB_WAIT_NS);
     LightLock_Unlock(&job_lock);
+    STAGE("game code (after wait_job)");
     game_wait_us += now_us() - t0;
 }
 
@@ -489,7 +532,7 @@ void drain() {
     const uint64_t t0 = now_us();
     STAGE("drain");
     LightLock_Lock(&job_lock);
-    while (job_fn || job_running) CondVar_Wait(&job_cv, &job_lock);
+    while (job_fn || job_running) CondVar_WaitTimeout(&job_cv, &job_lock, JOB_WAIT_NS);
     LightLock_Unlock(&job_lock);
     STAGE("drain: done");
     game_wait_us += now_us() - t0;
@@ -660,7 +703,7 @@ void frame_end() {
     tl_end_call = svcGetSystemTick();
     C3D_FrameEnd(cmdlist_flags());
     rstats.frame_end_us += now_us() - t0;
-    STAGE("frame_end: done");
+    STAGE(in_render_thread ? "frame_end: done" : "game code (after a synchronous frame)");
     frames_out = frames_out + 1;
     framing = false;
 }
@@ -926,6 +969,10 @@ void stats_tick() {
     // previous one (a refresh showed the same picture again)
     const uint32_t timed = r.timed - prev.timed;
     const float tdiv = timed ? static_cast<float>(timed) : 1.f;
+    char mode[48];
+    if (!async_on) snprintf(mode, sizeof mode, "sync");
+    else if (lost_wakeups) snprintf(mode, sizeof mode, "render thread (lost wakeups %lu)", static_cast<unsigned long>(lost_wakeups));
+    else snprintf(mode, sizeof mode, "render thread");
     log("3ds gpu: %.1f fps, late %u | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | replay %.2f ms/frame "
         "(vsync/gpu wait %.2f, frame end %.2f), game: hand-over %.2f ms/frame (waiting %.2f) | c3d cpu %.2f ms (max %.2f) "
         "gpu %.2f ms (max %.2f) | %s | linear free %u KB\n",
@@ -933,7 +980,7 @@ void stats_tick() {
         stats.flushes, stats.tex_converts, (r.cpu_present_us - prev.cpu_present_us) * per,
         (r.sync_wait_us - prev.sync_wait_us) * per, (r.frame_end_us - prev.frame_end_us) * per,
         stats.record_present_us * per, (game_wait_us - prev_wait) * per, (r.cpu_ms - prev.cpu_ms) / tdiv, r.cpu_max,
-        (r.gpu_ms - prev.gpu_ms) / tdiv, r.gpu_max, async_on ? "render thread" : "sync",
+        (r.gpu_ms - prev.gpu_ms) / tdiv, r.gpu_max, mode,
         static_cast<unsigned>(linearSpaceFree() >> 10));
     // The GPU timeline (approximate snapshot of the render side's sums): per frame, the queue's span from
     // its first run to its last completion (citro3d's "gpu" counts from C3D_FrameEnd only: "after end"),
