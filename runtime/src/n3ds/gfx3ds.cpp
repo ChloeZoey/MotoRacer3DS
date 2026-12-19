@@ -15,6 +15,9 @@ using rt::fatal;
 using rt::log;
 
 extern "C" void C3Di_RenderQueueWaitDone(void);   // citro3d (internal, exported): waits until the GPU queue is idle
+// citro3d's context (internal). citro3d 1.7.1 (the container's pinned version): C3D_Context starts with
+// its gxCmdQueue_s (source/internal.h), the queue every GX command of a frame goes to.
+extern "C" char __C3D_Context[];
 
 namespace n3ds_gfx {
 
@@ -81,6 +84,121 @@ bool async_on = false;
 Thread render_thread = nullptr;
 
 uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
+
+// ---------- the GX command queue ----------
+// citro3d keeps the queue stopped during a frame: every command list (one per C3D_FrameSplit), memory
+// fill and display transfer of the frame is only queued, and C3D_FrameEnd runs the lot, so the GPU starts
+// when the CPU has built the whole frame. libctru's gxqueue then hands up to three entries at a time to
+// GSP and the next ones from the GSP event thread on each completion interrupt (P3D: a command list,
+// PSC0: a memory fill, PPF: a display transfer); the last completion calls the queue's callback
+// (citro3d's onQueueFinish: the screen swaps of a frame's transfers). The queue holds 32 entries.
+gxCmdQueue_s *gxq() { return reinterpret_cast<gxCmdQueue_s *>(__C3D_Context); }
+
+// Our wrapper around citro3d's queue callback: notes which completion it ran for (cb_last = the queue's
+// lastEntry then), so a wait for the queue can also wait until citro3d's callback has run (libctru clears
+// isRunning before it calls the callback), and the time for the GPU timeline.
+void (*c3d_queue_cb)(gxCmdQueue_s *) = nullptr;
+std::atomic<uint32_t> cb_last{0};
+std::atomic<uint64_t> tl_fin{0};
+void queue_cb(gxCmdQueue_s *q) {
+    if (c3d_queue_cb) c3d_queue_cb(q);
+    tl_fin.store(svcGetSystemTick(), std::memory_order_relaxed);
+    cb_last.store(q->lastEntry, std::memory_order_release);
+}
+void hook_queue_cb() {
+    gxCmdQueue_s *q = gxq();
+    if (q->callback == queue_cb) return;
+    c3d_queue_cb = q->callback;
+    q->callback = queue_cb;
+}
+
+// GPU timeline (MOTORACER_GPU_STATS / MOTORACER_PROF): the completion time of every queue entry of a
+// frame (GSP event callbacks, on the event thread), so the log can say where the GPU time of a frame
+// goes: memory fills, command lists (draws), display transfers, and the gaps between them.
+enum TlKind : uint8_t { TL_FILL = 0, TL_FILL1, TL_XFER, TL_LIST, TL_KINDS };
+constexpr uint32_t TL_MAX = 64;
+uint64_t tl_t[TL_MAX];
+uint8_t tl_k[TL_MAX];
+std::atomic<uint32_t> tl_n{0};
+uint64_t tl_start = 0, tl_end_call = 0;   // ticks: first run of the queue in the frame; C3D_FrameEnd
+bool tl_on = false;
+void tl_event(void *kind) {
+    const uint32_t n = tl_n.load(std::memory_order_relaxed);
+    if (n >= TL_MAX) return;
+    tl_t[n] = svcGetSystemTick();
+    tl_k[n] = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(kind));
+    tl_n.store(n + 1, std::memory_order_release);
+}
+struct TlStats {
+    uint32_t frames = 0, ev[TL_KINDS] = {};
+    double busy[TL_KINDS] = {}, span = 0, tail = 0, lead = 0, span_max = 0;
+} tls;
+constexpr double TICK_MS = 1000.0 / SYSCLOCK_ARM11;
+// The previous frame's timeline into the window's sums (at frame begin: the queue is idle).
+void tl_fold() {
+    const uint32_t n = tl_n.load(std::memory_order_acquire);
+    const uint64_t fin = tl_fin.load(std::memory_order_relaxed);
+    if (tl_start && fin > tl_start) {
+        uint64_t prev = tl_start;
+        for (uint32_t i = 0; i < n; i++) {
+            const uint64_t t = tl_t[i] > prev ? tl_t[i] : prev;
+            tls.busy[tl_k[i]] += (t - prev) * TICK_MS;
+            tls.ev[tl_k[i]]++;
+            prev = t;
+        }
+        const double span = (fin - tl_start) * TICK_MS;
+        tls.span += span;
+        if (span > tls.span_max) tls.span_max = span;
+        if (tl_end_call && fin > tl_end_call) tls.tail += (fin - tl_end_call) * TICK_MS;
+        if (tl_end_call > tl_start) tls.lead += (tl_end_call - tl_start) * TICK_MS;
+        tls.frames++;
+    }
+    tl_n.store(0, std::memory_order_release);
+    tl_start = tl_end_call = 0;
+}
+void tl_init() {
+    tl_on = getenv("MOTORACER_GPU_STATS") || getenv("MOTORACER_PROF");
+    if (!tl_on) return;
+    gspSetEventCallback(GSPGPU_EVENT_PSC0, tl_event, reinterpret_cast<void *>(TL_FILL), false);
+    gspSetEventCallback(GSPGPU_EVENT_PSC1, tl_event, reinterpret_cast<void *>(TL_FILL1), false);
+    gspSetEventCallback(GSPGPU_EVENT_PPF, tl_event, reinterpret_cast<void *>(TL_XFER), false);
+    gspSetEventCallback(GSPGPU_EVENT_P3D, tl_event, reinterpret_cast<void *>(TL_LIST), false);
+}
+
+// q_started: the queue was run in this frame (mid-frame, before C3D_FrameEnd).
+bool q_started = false;
+size_t quad_flushed = 0;
+void quad_flush();   // below: draw_quad's vertices written since the last flush, out of the CPU caches
+
+// Waits until the queue has run everything queued and citro3d's callback has run for it.
+// (Bounded: a callback that never comes must not hang the game; 20 ms is far beyond the few
+// instructions between libctru's isRunning = false and the callback.)
+void queue_wait_idle() {
+    gxCmdQueue_s *q = gxq();
+    gxCmdQueueWait(q, -1);
+    if (q->lastEntry != q->numEntries) return;   // not run (nothing to wait for)
+    for (int i = 0; i < 1000 && cb_last.load(std::memory_order_acquire) != q->numEntries; i++) svcSleepThread(20000);
+}
+// Mid-frame: runs and empties the queue (room for more entries, or before C3D_FrameEnd, whose screen
+// swap flags must not meet a completion of this frame's earlier entries: the flags are set after its
+// transfers are queued, and a queue that finishes in between would swap before the transfer or never).
+void queue_drain_midframe() {
+    gxCmdQueue_s *q = gxq();
+    if (q->lastEntry == q->numEntries && !q_started) return;
+    if (!tl_start) tl_start = svcGetSystemTick();
+    gxCmdQueueRun(q);
+    queue_wait_idle();
+    gxCmdQueueStop(q);
+    gxCmdQueueClear(q);
+    cb_last.store(0, std::memory_order_release);
+    q_started = false;
+}
+// Before queueing n more entries in a frame: C3D_FrameEnd needs 4 more (its command list, three
+// transfers); libctru panics when the 32 entries are full.
+void queue_room(uint32_t n) {
+    gxCmdQueue_s *q = gxq();
+    if (q->numEntries + n + 4 > q->maxEntries) queue_drain_midframe();
+}
 
 // Hang watchdog (hardware debugging): each thread notes the step it is in; if no frame is presented for 10 s
 // (loads stall ~3-5 s), sdmc:/3ds/MotoRacer/hang.txt gets both threads' steps (written directly: the log may be stuck).
@@ -218,6 +336,8 @@ void init() {
     ready = true;
     gfxInitDefault();
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
+    hook_queue_cb();
+    tl_init();
     // RGBA8 + D24S8, as the first build that ran on hardware. RGB565 + D24 (less GPU bandwidth) went
     // with a GPU hang at the first frame on a real New 3DS (2026-12-19; fine in Azahar): opt-in only,
     // MOTORACER_3DS_RGB565=1, until a hardware test clears it.
@@ -291,6 +411,7 @@ void clear(Screen s, C3D_ClearBits bits, uint32_t rgba, uint32_t depth) {
     uint32_t v = rgba;
     if (!rgba8_targets)
         v = ((rgba >> 27) & 0x1F) << 11 | ((rgba >> 18) & 0x3F) << 5 | ((rgba >> 11) & 0x1F);
+    queue_room(1);
     C3D_RenderTargetClear(targets[s], bits, v, depth);
 }
 
@@ -420,6 +541,10 @@ void frame_begin(bool sync, uint32_t ticket) {
     if (sync) last_vblank = C3D_FrameCounter(0);
     STAGE("frame_begin: C3D_FrameBegin");
     C3D_FrameBegin(0);   // waits for the GPU to finish the previous frame
+    hook_queue_cb();     // (once; again if anything replaced it)
+    cb_last.store(0, std::memory_order_release);   // the queue is empty now (C3D_FrameBegin cleared it)
+    q_started = false;
+    if (tl_on) tl_fold();
     {   // the previous frame's citro3d CPU time (begin .. end) and GPU time (submission .. queue finished)
         static bool any = false;
         if (any) {
@@ -439,6 +564,7 @@ void frame_begin(bool sync, uint32_t ticket) {
     cur_persp = -1;
     quad_cur = (quad_cur + 1) % NARENAS;
     quad_used = 0;
+    quad_flushed = 0;
 }
 
 // C3D_FrameEnd(0) flushes the CPU data caches over the WHOLE linear heap (40 MB on New 3DS) at every
@@ -452,13 +578,37 @@ u8 cmdlist_flags() {
     return f;
 }
 
-void split() { C3D_FrameSplit(cmdlist_flags()); }
+namespace {
+void quad_flush() {
+    if (quad_used > quad_flushed) GSPGPU_FlushDataCache(quad_mem[quad_cur] + quad_flushed, quad_used - quad_flushed);
+    quad_flushed = quad_used;
+}
+}  // namespace
+
+void split() {
+    if (!framing) return;
+    queue_room(2);   // this list and a memory fill after it
+    quad_flush();
+    C3D_FrameSplit(cmdlist_flags());
+}
+
+namespace {
+uint64_t early_wait_us = 0;   // render side: frame end waiting for entries run mid-frame
+}
 
 void frame_end() {
     if (!framing) return;
-    if (quad_used) GSPGPU_FlushDataCache(quad_mem[quad_cur], quad_used);
+    quad_flush();
+    if (q_started) {   // run mid-frame: let the queue finish and empty it (see queue_drain_midframe)
+        STAGE("frame_end: waiting for the mid-frame queue");
+        const uint64_t w0 = now_us();
+        queue_drain_midframe();
+        early_wait_us += now_us() - w0;
+    }
     STAGE("frame_end: C3D_FrameEnd");
     const uint64_t t0 = now_us();
+    if (!tl_start) tl_start = svcGetSystemTick();
+    tl_end_call = svcGetSystemTick();
     C3D_FrameEnd(cmdlist_flags());
     rstats.frame_end_us += now_us() - t0;
     STAGE("frame_end: done");
@@ -711,6 +861,28 @@ void stats_tick() {
         stats.record_present_us * per, (game_wait_us - prev_wait) * per, (r.cpu_ms - prev.cpu_ms) / tdiv, r.cpu_max,
         (r.gpu_ms - prev.gpu_ms) / tdiv, r.gpu_max, async_on ? "render thread" : "sync",
         static_cast<unsigned>(linearSpaceFree() >> 10));
+    // The GPU timeline (approximate snapshot of the render side's sums): per frame, the queue's span from
+    // its first run to its last completion (citro3d's "gpu" counts from C3D_FrameEnd only: "after end"),
+    // how long the frame's entries had run before C3D_FrameEnd (early submission), and the time up to each
+    // completion since the previous one, by kind: memory fills (PSC0; PSC1 = their second buffer),
+    // command lists (P3D: the draws), display transfers (PPF). Gaps (GSP / event-thread latency) are in
+    // the entry that follows them.
+    static TlStats tprev;
+    const TlStats t = tls;
+    if (const uint32_t tf = t.frames - tprev.frames) {
+        const double d = tf;
+        log("3ds gpu timeline: %u frames | span %.2f ms (max %.2f), after frame end %.2f, before %.2f, early wait %.2f "
+            "| fills %.1f/frame %.2f ms (2nd buffer %.1f %.2f), lists %.1f %.2f ms, transfers %.1f %.2f ms\n",
+            tf, (t.span - tprev.span) / d, t.span_max, (t.tail - tprev.tail) / d, (t.lead - tprev.lead) / d,
+            early_wait_us * per, (t.ev[TL_FILL] - tprev.ev[TL_FILL]) / d, (t.busy[TL_FILL] - tprev.busy[TL_FILL]) / d,
+            (t.ev[TL_FILL1] - tprev.ev[TL_FILL1]) / d, (t.busy[TL_FILL1] - tprev.busy[TL_FILL1]) / d,
+            (t.ev[TL_LIST] - tprev.ev[TL_LIST]) / d, (t.busy[TL_LIST] - tprev.busy[TL_LIST]) / d,
+            (t.ev[TL_XFER] - tprev.ev[TL_XFER]) / d, (t.busy[TL_XFER] - tprev.busy[TL_XFER]) / d);
+        tls.span_max = 0;
+        tprev = tls;
+        tprev.span_max = 0;
+    }
+    early_wait_us = 0;
     rstats.cpu_max = rstats.gpu_max = 0.f;   // (the render thread may race this reset: a window's max is approximate)
     prev = r;
     prev_wait = game_wait_us;
