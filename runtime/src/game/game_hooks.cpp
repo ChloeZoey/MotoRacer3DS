@@ -173,6 +173,11 @@ constexpr int32_t kXboxJoy[7] = {-4, -5, -2, -3, 5, 4, 0};
 // the nub / D-pad steer, R / L shift up / down, Circle for stunts / turbo; Start pauses, Select
 // toggles the speedometer (Back, see speedometer_button).
 constexpr int32_t kPspJoy[7] = {0, 2, -2, -3, 5, 4, 1};
+// 3DS (docs/30, "Platform"; sdl_3ds.cpp reports the buttons by label: A = button 0, B 1, X 2, Y 3):
+// A accelerates, B brakes (the thumb rolls between them, as in most 3DS racers), Circle Pad / D-pad
+// steer, R / L shift up / down, X stunts / turbo; on a New 3DS ZR / ZL also accelerate / brake
+// (winmm_joy.cpp); Start pauses, Select toggles the speedometer.
+constexpr int32_t k3dsJoy[7] = {0, 1, -2, -3, 5, 4, 2};
 
 // Set when the runtime itself switched a desktop's CONTROLLER from KEYBOARD to JOYSTICK
 // (game_hook_input_loaded): the joystick bindings stored then were never the player's active choice
@@ -191,8 +196,10 @@ void apply_controller_preset() {
     };
     const bool forced = preset_forced;
     preset_forced = false;
-#ifdef __PSP__
+#if defined(__PSP__)
     const int32_t *target = kPspJoy;   // also over the desktop's Xbox preset (a config copied from a PC)
+#elif defined(__3DS__)
+    const int32_t *target = k3dsJoy;   // likewise
 #else
     const int32_t *target = kXboxJoy;
 #endif
@@ -209,8 +216,10 @@ void apply_controller_preset() {
         pad_layout = true;
         save_state();
     }
-#ifdef __PSP__
+#if defined(__PSP__)
     log("controller: PSP layout applied (Cross/Square throttle/brake, nub/D-pad steer, R/L gears, Circle stunts)\n");
+#elif defined(__3DS__)
+    log("controller: 3DS layout applied (A/B throttle/brake, ZR/ZL too, Circle Pad/D-pad steer, R/L gears, X stunts)\n");
 #else
     log("controller: Xbox layout preset applied (RT/LT throttle/brake, LB/RB gears, A stunts)\n");
 #endif

@@ -1,0 +1,112 @@
+# Building the Nintendo 3DS version
+
+One script turns the GOG installer into a folder for the 3DS's SD card. It runs on Linux and macOS
+(on Windows: in WSL). Port details and history: [30-3ds-port.md](../notes/30-3ds-port.md).
+
+> The 3DS port is in development: see the notes for what works today.
+
+## What you need
+- The GOG offline installer `setup_moto_racer_2.1.0.11.exe` (GOG › Moto Racer › Download offline backup
+  game installers). The script looks for it in your Downloads folder.
+- A 3DS, 2DS, New 3DS or New 2DS XL with custom firmware ([Luma3DS](https://3ds.hacks.guide)) and the
+  Homebrew Launcher. A New 3DS / New 2DS XL is recommended (faster CPU, more memory).
+- `sdmc:/3ds/dspfirm.cdc` on the SD card for sound: run [DSP1](https://github.com/zoogie/DSP1/releases)
+  once on the console (the 3ds.hacks.guide setup does this). Without it the game runs silently.
+- [podman](https://podman.io) or [Docker](https://www.docker.com): the 3DS toolchain (devkitARM) runs in a
+  container, so nothing else needs to be installed. Fedora: `sudo dnf install podman`; Debian / Ubuntu:
+  `sudo apt install podman`; macOS: `brew install podman && podman machine init && podman machine start`.
+  (Developers with devkitPro installed can set `DEVKITPRO` instead, see below.)
+- About 4 GB free on the computer while building (the toolchain container is ~2 GB), 130 MB on the SD
+  card (450 MB with `N3DS_MUSIC=wav`, see the options).
+
+## Build
+Get the source (`git clone https://github.com/segovia-no/MotoRacerRecomp.git`, or Code › Download ZIP).
+In a terminal in the source folder:
+```sh
+./setup.sh --3ds ~/Downloads/setup_moto_racer_2.1.0.11.exe
+```
+
+The first run downloads the toolchain container (devkitARM, ~1.5 GB, once) and recompiles `game.EXE`
+for the 3DS: several minutes. Later runs (after a `git pull`) only rebuild what changed; no argument is
+needed once the game is unpacked.
+
+## Install on the 3DS
+Copy the folder **`build/3ds-sd/3ds`** to the root of the SD card (merge it with the `3ds` folder
+there). The card then has:
+```
+3ds/MotoRacer/MotoRacer.3dsx      the game program
+3ds/MotoRacer/game/               your game files (game.EXE, data/, the CD music)
+```
+Start the Homebrew Launcher and choose **Moto Racer**. (Following 3ds.hacks.guide, the Homebrew
+Launcher opens from the Download Play application; the guide's "Homebrew Launcher" page explains how.)
+
+The game writes its settings (`game/motoracer.ini`), championship saves (`game/data/`) and a log
+(`3ds/MotoRacer/motoracer.log`) next to it on the SD card. To keep them when you install a new build,
+copy only `MotoRacer.3dsx`, or merge the folders without overwriting.
+
+### Installable title (optional)
+`N3DS_CIA=1 ./setup.sh --3ds` also makes **`build/3ds-sd/cias/MotoRacer.cia`**: Moto Racer as a HOME
+Menu icon of its own, with a banner (made from your game's icon and a few seconds of its music).
+Install it with FBI; it still reads the game from `3ds/MotoRacer/game`, so copy that folder as well.
+On a New 3DS / New 2DS XL the installed title asks for the larger memory mode (124 MB) and the 804 MHz
+clock by itself. Its title ID is `000400000F7D4C00`; uninstall it in System Settings › Data Management.
+(Linux x86-64 only: the CIA tools, makerom and bannertool, are downloaded on first use — pinned
+versions, checksum-verified — into `build/cia-tools`.)
+
+## Controls
+| 3DS | Race | Menus |
+|---|---|---|
+| A | accelerate | confirm |
+| B | brake | back |
+| ZR / ZL (New 3DS) | accelerate / brake (same as A / B) | — |
+| Circle Pad / D-pad | steer | move |
+| R / L | gear up / down (manual gears) | — |
+| X | stunts / turbo | — |
+| Start | pause | back |
+| Select | speedometer on / off | — |
+| HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |
+
+The race buttons can be changed in the game's own Options › Controls (the 3DS layout is only set over
+the game's factory bindings). Initials on the record page: D-pad up / down picks a letter, right or A
+keeps it, left or B deletes, Start confirms.
+
+## What the script does
+1. Checks for podman or docker (or the devkitPro in `DEVKITPRO`) and builds the toolchain image from
+   `scripts/3ds/Containerfile` once: devkitARM with libctru and citro3d, innoextract, ffmpeg, and the
+   recompiler's Python (pefile, capstone, Pillow).
+2. Unpacks the installer to the desktop version's game folder (`~/.local/share/MotoRacerRecomp/game`,
+   `~/Library/Application Support/MotoRacerRecomp/game`; `GAME_DIR` to change it) with innoextract (the
+   container's when your system has none). An existing install is reused, with your settings and best
+   times.
+3. Configures and builds `build/3ds` (`scripts/3ds/build.sh`, devkitPro's `3DS.cmake`). The HOME Menu
+   icon is cut from your game's icon at build time (`scripts/3ds/home_assets.py`).
+4. Packages `build/3ds-sd/3ds/MotoRacer` (`scripts/3ds/package.sh`): the program, the game files
+   without the Windows launcher, GOG's support files and the readmes, the CD tracks, and 3DS settings
+   in `motoracer.ini` (`scripts/3ds/settings.ini`: draw distance 1, the original).
+
+Options (environment variables before `./setup.sh --3ds`):
+
+| | |
+|---|---|
+| `OUT=<dir>` | where the SD-card folder goes (default `build/3ds-sd`) |
+| `GAME_DIR=<dir>` | the unpacked game |
+| `CONTAINER=docker` | use Docker when both podman and Docker are installed |
+| `DEVKITPRO=/opt/devkitpro` | build with an installed devkitPro (`3ds-dev`) instead of the container; then cmake, ninja (or make), innoextract and Python 3 are needed |
+| `N3DS_MUSIC=ogg` | the CD music as Ogg Vorbis (default, 31 MB) |
+| `N3DS_MUSIC=wav` | the CD music as the original WAVs (345 MB; no decoding, lighter on an old 3DS) |
+| `N3DS_MUSIC=none` | no CD music |
+| `N3DS_CIA=1` | also the installable `.cia` |
+| `N3DS_O3DS_MODE=80MB` | `.cia` on an Old 3DS: the larger memory mode (default 64MB; 80MB leaves the HOME Menu less memory, so some applets do not open over the game) |
+
+## Troubleshooting
+- The game does not show up in the Homebrew Launcher: the file must be `sdmc:/3ds/MotoRacer/MotoRacer.3dsx`.
+- "no game.EXE" or a black screen right away: the game files must be in `sdmc:/3ds/MotoRacer/game`
+  (`game.EXE` directly in that folder).
+- No sound: `sdmc:/3ds/dspfirm.cdc` is missing; run DSP1 once.
+- A crash leaves `sdmc:/3ds/MotoRacer/motoracer.log`: please attach it to a bug report.
+- "podman or docker is needed": install one of them (above). On macOS start the podman machine first.
+- The build fails: the messages above the error say why; `rm -rf build/3ds` and running the script again
+  starts the build from scratch.
+
+The SD-card folder holds your own game files and code translated from your `game.EXE`: do not share it
+(see [Distribution and legal](../../README.md#distribution-and-legal)).

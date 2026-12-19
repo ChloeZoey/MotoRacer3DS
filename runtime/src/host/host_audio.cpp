@@ -103,5 +103,12 @@ void audio_close_source(SDL_AudioStream *s) {
 #ifndef __PSP__
 std::unique_ptr<TrackDecoder> open_mp3_track(const std::string &) { return nullptr; }
 #endif
+#ifndef __3DS__
+std::unique_ptr<TrackDecoder> open_ogg_track(const std::string &) { return nullptr; }
+#endif
+std::unique_ptr<TrackDecoder> open_compressed_track(const std::string &path) {
+    const bool ogg = path.size() > 4 && path.compare(path.size() - 4, 4, ".ogg") == 0;
+    return ogg ? open_ogg_track(path) : open_mp3_track(path);
+}
 
 }  // namespace host

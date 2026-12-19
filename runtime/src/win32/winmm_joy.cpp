@@ -285,8 +285,18 @@ STDCALL(WINMM, joyGetPosEx, 2) {
         // Triggers go either to the Y axis (analog mode) or to buttons 9/10 (digital mode), never
         // both: the game's control setup takes whichever input it notices first.
         bool trig_axis = triggers_as_axis();
+#ifdef __3DS__
+        // New 3DS: ZR / ZL are digital; they press A / B (accelerate / brake in the 3DS layout,
+        // game_hooks.cpp) instead of moving the Y axis or being buttons of their own
+        const bool zr = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_PRESSED;
+        const bool zl = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_PRESSED;
+        if (zr && !SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_SOUTH)) { buttons |= 1u; count++; }
+        if (zl && !SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_EAST)) { buttons |= 2u; count++; }
+        trig_axis = true;   // and never buttons 9 / 10
+#else
         if (trig_axis)
             y += SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) - SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+#endif
         left = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
         right = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
         up = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_UP);
