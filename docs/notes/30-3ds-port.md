@@ -183,7 +183,7 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
 
 ### Pipeline
 - Targets: top left / right 240x400, bottom 240x320, RGB565 colour (the game's own back buffer is
-  16-bit 565: same picture, half the colour bandwidth of RGBA8; `MOTORACER_3DS_RGBA8=1` for RGBA8) +
+  16-bit 565: same picture, half the colour bandwidth of RGBA8; default RGBA8 + D24S8 since a GPU hang at the first frame on a real New 3DS; RGB565 + D24 only with `MOTORACER_3DS_RGB565=1`) +
   24-bit depth without stencil; output RGB8. Clears go through `g::clear` (memory fills write the
   buffer's own format: 565 values for 16-bit buffers). Screens are rotated:
   the map is clip.x = 1 - 2*y/240, clip.y = 1 - 2*x/W (uniforms `mapx`, `mapy`, dot products with

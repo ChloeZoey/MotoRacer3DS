@@ -25,7 +25,7 @@ uint64_t game_wait_us = 0;
 namespace {
 
 // Colour buffers RGB565 (the game draws a 16-bit 565 back buffer: half the colour bandwidth of RGBA8,
-// the same picture); MOTORACER_3DS_RGBA8=1: RGBA8 as before (A/B on hardware). Depth 24-bit, no stencil.
+// the same picture); default RGBA8 + D24S8 (RGB565 + D24 only with MOTORACER_3DS_RGB565=1: a hardware GPU hang).
 bool rgba8_targets = false;
 uint32_t transfer_flags() {
     return GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -152,11 +152,16 @@ void init() {
     ready = true;
     gfxInitDefault();
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
-    rgba8_targets = getenv("MOTORACER_3DS_RGBA8") != nullptr;
+    // RGBA8 + D24S8, as the first build that ran on hardware. RGB565 + D24 (less GPU bandwidth) went
+    // with a GPU hang at the first frame on a real New 3DS (2026-12-19; fine in Azahar): opt-in only,
+    // MOTORACER_3DS_RGB565=1, until a hardware test clears it.
+    rgba8_targets = getenv("MOTORACER_3DS_RGB565") == nullptr;
     const GPU_COLORBUF cf = rgba8_targets ? GPU_RB_RGBA8 : GPU_RB_RGB565;
-    targets[TOP_LEFT] = C3D_RenderTargetCreate(TOP_H, TOP_W, cf, GPU_RB_DEPTH24);
-    targets[TOP_RIGHT] = C3D_RenderTargetCreate(TOP_H, TOP_W, cf, GPU_RB_DEPTH24);
-    targets[BOTTOM] = C3D_RenderTargetCreate(BOT_H, BOT_W, cf, GPU_RB_DEPTH24);
+    const GPU_DEPTHBUF df = rgba8_targets ? GPU_RB_DEPTH24_STENCIL8 : GPU_RB_DEPTH24;
+    log("3ds gfx: targets %s\n", rgba8_targets ? "RGBA8 + D24S8" : "RGB565 + D24 (MOTORACER_3DS_RGB565)");
+    targets[TOP_LEFT] = C3D_RenderTargetCreate(TOP_H, TOP_W, cf, df);
+    targets[TOP_RIGHT] = C3D_RenderTargetCreate(TOP_H, TOP_W, cf, df);
+    targets[BOTTOM] = C3D_RenderTargetCreate(BOT_H, BOT_W, cf, df);
     if (!targets[0] || !targets[1] || !targets[2]) fatal("citro3d: render targets (VRAM) failed");
     C3D_RenderTargetSetOutput(targets[TOP_LEFT], GFX_TOP, GFX_LEFT, transfer_flags());
     C3D_RenderTargetSetOutput(targets[TOP_RIGHT], GFX_TOP, GFX_RIGHT, transfer_flags());
