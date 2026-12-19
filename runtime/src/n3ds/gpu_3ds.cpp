@@ -87,18 +87,21 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
     const uint32_t dh = std::min<uint32_t>(256, static_cast<uint32_t>(h * scale + 0.5f));
     const float ox = static_cast<float>((g::TOP_W - static_cast<int>(dw)) / 2);
     const float oy = static_cast<float>((g::TOP_H - static_cast<int>(dh)) / 2);
-    g::frame_begin(true);   // the GPU is done with the previous frame (and the texture)
+    g::drain();   // citro3d on this thread: the render thread must be idle
+    const uint32_t ticket = g::issue();
+    g::frame_begin(true, ticket);   // the GPU is done with the previous frame (and the texture)
     g::downscale_to_tex(px, w, h, pitch, rgb555, static_cast<uint16_t *>(frame_tex.data), 512, dw, dh);
+    GSPGPU_FlushDataCache(frame_tex.data, frame_tex.size);
     g::set_stereo(false);
     g::draw_on(g::TOP_LEFT, true, 0x000000FF);
     g::set_screen_map(g::TOP_LEFT, 1.f, 0.f, 0.f, false);
     g::draw_quad(ox, oy, ox + dw, oy + dh, ~0u, ~0u, ~0u, ~0u, &frame_tex, 0.f, 1.f, dw / 512.f, 1.f - dh / 256.f);   // t = 1: first row
     g::draw_on(g::BOTTOM, true, 0x000000FF);
     g::frame_end();
-    g::arena_flip();
-    g::stats.frames++;
+    g::arena_flip(ticket);
+    g::rstats.frames++;
     g::cpu_frame_presented = true;
-    g::stats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
+    g::rstats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
     g::stats_tick();
 }
 

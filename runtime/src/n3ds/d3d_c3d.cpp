@@ -53,18 +53,18 @@ struct Texture {
     TexData *data = nullptr;
     uint32_t version = ~0u, pal_version = ~0u;
 };
-std::vector<std::pair<TexData *, uint32_t>> graveyard;   // (data, frame retired in)
-uint32_t frame_no = 1;                                    // frames presented (recording frame number)
+std::vector<std::pair<TexData *, uint32_t>> graveyard;   // (data, ticket of the frame being recorded then)
 
 void retire(TexData *d) {
-    if (d) graveyard.push_back({d, frame_no});
+    if (d) graveyard.push_back({d, g::issued() + 1});
 }
-// After a frame_begin (the GPU finished everything before the frame being presented): free what was
-// retired before the frame now being drawn. all: everything (after a synchronous flush).
+// Frees what the GPU can no longer read: retired while recording a frame the GPU has finished (earlier
+// commands of that frame may still use it). all: everything (nothing is in flight).
 void bury(bool all) {
     size_t k = 0;
+    const uint32_t done = g::done();
     for (auto &e : graveyard) {
-        if (all || e.second < frame_no) {
+        if (all || e.second <= done) {
             C3D_TexDelete(&e.first->tex);
             delete e.first;
         } else {
@@ -122,6 +122,7 @@ TexData *convert(Surface *s) {
             const uint32_t rb = (y >> 3) * (tw >> 3) * 64 + g::morton_y[y & 7];
             for (uint32_t x = 0; x < s->w; x++) out[rb + g::morton_x[x]] = pal[row[x]];
         }
+        GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
         return d;
     }
     auto *out = static_cast<uint16_t *>(d->tex.data);
@@ -147,6 +148,7 @@ TexData *convert(Surface *s) {
             out[rb + g::morton_x[x]] = o;
         }
     }
+    GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
     return d;
 }
 
@@ -200,11 +202,31 @@ uint32_t pending_flags = 0, pending_argb = 0;
 float pending_depth = 1.f;
 bool cpu_dirty = false;                       // the guest back buffer is newer than the GPU picture
 
-// Upload textures: the guest picture scaled to its screen size (512x256 RGB565), a small ring so one
-// still read by the GPU is not overwritten.
-C3D_Tex upload_tex[4];
+// Upload textures: the guest picture scaled to its screen size (512x256 RGB565), a ring; a slot is
+// reused once the GPU is done with the frame that used it.
+constexpr int NUPLOAD = 6;
+C3D_Tex upload_tex[NUPLOAD];
+uint32_t upload_ticket[NUPLOAD] = {};
 int upload_next = 0;
 bool upload_ready = false;
+
+// Element placement on the bottom screen: screen = game * s + (tx, ty).
+struct Place { float s, tx, ty; };
+
+// A frame handed to the replay (render thread, or this thread when synchronous): everything the replay
+// reads, so the game thread can record the next frame meanwhile.
+struct Frame {
+    std::vector<Cmd> cmds;
+    std::vector<Place> place;
+    float scale = 1.f, off_x = 0.f, off_y = 0.f;
+    uint32_t s_w = 0, s_h = 0;
+    bool present = false, race = false, stereo = false;
+    float sep = 0.f;
+    uint32_t ticket = 0;
+};
+Frame frames[2];       // posted to the render thread, in turn (one queued while the other replays)
+int frame_slot = 0;
+Frame sync_frame;      // replayed on this thread
 
 // ---------- stereo ----------
 float stereo_sep() {   // pixels between the eyes' images at infinity, at full slider
@@ -233,10 +255,14 @@ void make_upload_textures() {
 // The guest back buffer as it is now, into an upload texture, recorded as the next command.
 void record_upload() {
     make_upload_textures();
-    C3D_Tex *t = &upload_tex[upload_next];
-    upload_next = (upload_next + 1) & 3;
+    const int k = upload_next;
+    upload_next = (upload_next + 1) % NUPLOAD;
+    C3D_Tex *t = &upload_tex[k];
+    g::wait_done(upload_ticket[k]);
+    upload_ticket[k] = g::issued() + 1;
     g::downscale_to_tex(M + target->mem, g_w, g_h, target->pitch, false, static_cast<uint16_t *>(t->data), 512, s_w,
                           s_h);
+    GSPGPU_FlushDataCache(t->data, t->size);
     Cmd c;
     c.kind = Cmd::Upload;
     c.up = t;
@@ -447,19 +473,20 @@ void bind_vertices(Replay &r, TLVertex *v) {
 
 bool race_reset = true;   // a menu frame was presented: the next race starts a new HUD layout
 
-// Element placement on the bottom screen: screen = game * s + (tx, ty).
-struct Place { float s, tx, ty; };
 std::vector<Place> elem_place;
 
 enum class Pass { Top, Bottom };
 
 // Replays the recorded commands on screen `scr` (the current draw target).
-void replay(g::Screen scr, Pass pass, float eye_px) {
+void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
     Replay r;
     const bool top = pass == Pass::Top;
     const float W = scr == g::BOTTOM ? static_cast<float>(g::BOT_W) : static_cast<float>(g::TOP_W);
+    const float scale = f.scale, off_x = f.off_x, off_y = f.off_y;
+    const uint32_t s_w = f.s_w, s_h = f.s_h;
+    const std::vector<Place> &elem_place = f.place;
     int cur_elem = -2;
-    for (const Cmd &c : cmds) {
+    for (const Cmd &c : f.cmds) {
         if (c.kind == Cmd::Clear) {
             if (!top) continue;
             C3D_ClearBits bits = static_cast<C3D_ClearBits>(((c.flags & 1) ? C3D_CLEAR_COLOR : 0) | ((c.flags & 2) ? C3D_CLEAR_DEPTH : 0));
@@ -467,7 +494,7 @@ void replay(g::Screen scr, Pass pass, float eye_px) {
             float d = c.depth < 0.f ? 0.f : c.depth > 1.f ? 1.f : c.depth;
             C3D_FrameSplit(0);
             C3D_RenderTargetClear(g::target(scr), bits, (c.argb << 8) | 0xFF, static_cast<uint32_t>(d * 16777215.f));
-            g::stats.clears++;
+            g::rstats.clears++;
             continue;
         }
         if (c.kind == Cmd::Upload) {
@@ -501,13 +528,15 @@ void replay(g::Screen scr, Pass pass, float eye_px) {
         }
         bind_vertices(r, c.verts);
         C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(c.count), C3D_UNSIGNED_SHORT, c.idx);
-        g::stats.draws++;
-        g::stats.tris += c.count / 3;
+        g::rstats.draws++;
+        g::rstats.tris += c.count / 3;
     }
 }
 
 // Black side bars when the picture does not cover the screen (4:3 menus: 320x240 of 400x240).
-void bars(g::Screen scr) {
+void bars(const Frame &f, g::Screen scr) {
+    const uint32_t s_w = f.s_w, s_h = f.s_h;
+    const float off_x = f.off_x, off_y = f.off_y;
     if (s_w >= static_cast<uint32_t>(g::TOP_W) && s_h >= static_cast<uint32_t>(g::TOP_H)) return;
     g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
     const uint32_t k = 0xFF000000u;
@@ -696,46 +725,78 @@ void bottom_background(bool race) {
     }
 }
 
-// Renders the recorded commands. present: show them (race: stereo + HUD on the bottom screen);
-// otherwise only bring the top-left target up to date (for a download), nothing shown.
+// Replays a recorded frame (render thread, or the game thread when synchronous). present: show it (race:
+// stereo + HUD on the bottom screen); otherwise only bring the top-left target up to date (for a
+// download), nothing shown.
+void replay_frame(Frame &f) {
+    const uint64_t t0 = svcGetSystemTick();
+    g::frame_begin(f.present, f.ticket);
+    if (f.present) {
+        g::rstats.frames++;
+        g::set_stereo(f.stereo);
+    }
+    g::draw_on(g::TOP_LEFT, false);
+    replay(f, g::TOP_LEFT, Pass::Top, f.stereo ? -0.5f * f.sep : 0.f);
+    if (f.present) bars(f, g::TOP_LEFT);
+    if (f.stereo) {
+        g::draw_on(g::TOP_RIGHT, false);
+        replay(f, g::TOP_RIGHT, Pass::Top, 0.5f * f.sep);
+        bars(f, g::TOP_RIGHT);
+    }
+    if (f.present) {
+        g::draw_on(g::BOTTOM, true, 0x000000FF);
+        bottom_background(f.race);
+        if (f.race) replay(f, g::BOTTOM, Pass::Bottom, 0.f);
+    } else {
+        g::hide_targets();
+    }
+    g::frame_end();
+    f.cmds.clear();
+    g::rstats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
+}
+
+void replay_job(void *arg) { replay_frame(*static_cast<Frame *>(arg)); }
+
+// Hands the recorded commands to the replay: posted to the render thread when presenting with one,
+// else replayed here (after the render thread, if any, is idle).
 void render(bool present, bool race) {
     const uint64_t t0 = svcGetSystemTick();
-    g::frame_begin(present);
-    bury(false);
-    if (present) g::stats.frames++;
-    const float sl = race ? g::slider() : 0.f;
-    const bool stereo = present && race && sl > 0.02f;
-    if (present) g::set_stereo(stereo);
     if (race) {
         hud_layout();
         dump_cmds();
         race_frames++;
     }
-    const float sep = stereo_sep() * sl;
-    g::draw_on(g::TOP_LEFT, false);
-    replay(g::TOP_LEFT, Pass::Top, stereo ? -0.5f * sep : 0.f);
-    if (present) bars(g::TOP_LEFT);
-    if (stereo) {
-        g::draw_on(g::TOP_RIGHT, false);
-        replay(g::TOP_RIGHT, Pass::Top, 0.5f * sep);
-        bars(g::TOP_RIGHT);
-    }
-    if (present) {
-        g::draw_on(g::BOTTOM, true, 0x000000FF);
-        bottom_background(race);
-        if (race) replay(g::BOTTOM, Pass::Bottom, 0.f);
+    const float sl = race ? g::slider() : 0.f;
+    const bool async = present && g::async();
+    Frame *f = &sync_frame;
+    if (async) {
+        f = &frames[frame_slot];
+        frame_slot ^= 1;
     } else {
-        g::hide_targets();
+        g::drain();
+    }
+    // the posted frame two before used this slot: post() below waits until that one was taken, and the
+    // render thread replays one at a time, so it is finished once the previous post returned
+    f->cmds.swap(cmds);
+    cmds.clear();
+    f->place = elem_place;
+    f->scale = scale; f->off_x = off_x; f->off_y = off_y; f->s_w = s_w; f->s_h = s_h;
+    f->present = present;
+    f->race = race;
+    f->stereo = present && race && sl > 0.02f;
+    f->sep = stereo_sep() * sl;
+    f->ticket = g::issue();
+    g::arena_flush();
+    if (async) g::post(replay_job, f);
+    else replay_frame(*f);
+    if (present) {
+        g::arena_flip(f->ticket);
+        rebase_batch();
+    } else {
         g::stats.flushes++;
     }
-    g::frame_end();
-    cmds.clear();
-    if (present) {
-        g::arena_flip();
-        rebase_batch();
-        frame_no++;
-    }
-    g::stats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
+    bury(false);
+    g::stats.record_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
     g::stats_tick();
 }
 
@@ -752,6 +813,7 @@ void download_target() {
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     // everything submitted so far is done: arena and retired textures are free
+    g::all_done();
     g::arena_reset_current();
     rebase_batch();
     bury(true);

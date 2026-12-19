@@ -23,9 +23,27 @@ enum Screen { TOP_LEFT = 0, TOP_RIGHT = 1, BOTTOM = 2 };
 void init();                                   // gfx + citro3d + targets + shader (once)
 C3D_RenderTarget *target(Screen s);
 
+// GPU frames are numbered by tickets in submission order (issue() on the recording thread, for every
+// frame handed to citro3d: presented, flushed or CPU-drawn). done() is the newest ticket the GPU has
+// finished with (its vertices, textures may be reused / freed).
+uint32_t issue();
+uint32_t issued();
+uint32_t done();
+void wait_done(uint32_t ticket);    // blocks until done() >= ticket (never for a ticket not issued yet)
+void all_done();                    // after a synchronous transfer: everything issued is finished
+
+// Render thread (New 3DS: core 2): the game thread records a frame and posts its replay; the replay's
+// citro3d work (frame begin / vsync wait, commands, frame end) runs there while the game goes on with
+// the next frame. citro3d is never used by two threads at once: every direct use on the game thread
+// (CPU-drawn frames, flushes for downloads) drains the render thread first.
+bool async();                                   // the render thread runs (else everything is synchronous)
+void post(void (*job)(void *), void *arg);      // waits until the previous job was taken, then queues this one
+void drain();                                   // waits until no job is queued or running
+extern uint64_t game_wait_us;                   // time the game thread spent waiting for the render thread
+
 // Frame: begin (waits for vblank pacing when `sync`, and for the GPU to finish the previous frame),
-// end (submits; linked targets drawn on are shown).
-void frame_begin(bool sync);
+// end (submits; linked targets drawn on are shown). ticket: from issue().
+void frame_begin(bool sync, uint32_t ticket);
 void frame_end();
 bool in_frame();
 // Start drawing on a screen target; `clear`: fill colour (0xRRGGBBAA) and depth first.
@@ -33,11 +51,12 @@ void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF);
 // An empty frame that is not shown (for flushes): the targets drawn on are not transferred.
 void hide_targets();
 
-// Vertex / index arena of the frame being recorded (linear memory).
+// Vertex / index arena of the frame being recorded (linear memory; three, in turn).
 dx::gpu::TLVertex *alloc_vertices(uint32_t n);   // nullptr when full
 uint16_t *alloc_indices(uint32_t n);
 dx::gpu::TLVertex *vertex_base();
-void arena_flip();                                 // after a frame's GPU work was submitted
+void arena_flush();                                // the current arena's data out of the CPU caches (before the GPU reads it)
+void arena_flip(uint32_t ticket);                  // the current arena belongs to frame `ticket`; the next one (waits until free)
 void arena_reset_current();                        // reuse the current arena (after a synchronous flush)
 
 // Shader uniforms. map: clip.x = mx[0]*sx + mx[1]*sy + mx[2], clip.y likewise with my.
@@ -51,7 +70,8 @@ void set_eye(float ex, float ey, float conv, float pop);
 void set_texm(float su, float sv, float ou, float ov);
 void state_dirty();                                // forget cached GPU state (other code changed it)
 
-// Untextured / textured screen-space quad in pixels of the current map (draws immediately).
+// Untextured / textured screen-space quad in pixels of the current map (draws immediately; its vertices
+// are in a small arena of the executing frame, not the recording arena).
 void draw_quad(float x0, float y0, float x1, float y1, uint32_t argb_tl, uint32_t argb_tr, uint32_t argb_bl,
                uint32_t argb_br, C3D_Tex *tex = nullptr, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1);
 
@@ -71,11 +91,19 @@ void downscale_to_tex(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch,
 extern bool cpu_frame_presented;   // set by the CPU-frame presenter (the race HUD layout starts over)
 
 // Profiling / stats
+// Recording-side counters (game thread) and replay-side ones (the thread that replays: never reset by
+// the game thread; stats_tick reports the difference).
 struct Stats {
-    uint32_t frames, draws, tris, tex_converts, flushes, clears, merged;
-    uint64_t cpu_present_us;
+    uint32_t tex_converts, flushes, merged;
+    uint64_t record_present_us;   // game thread: handing frames over (with its waits)
+};
+struct RStats {
+    uint32_t frames, draws, tris, clears;
+    uint64_t cpu_present_us;      // replay: frame begin .. frame end (with the vsync / GPU wait)
+    uint64_t sync_wait_us;        // of which waiting in frame begin
 };
 extern Stats stats;
+extern RStats rstats;
 void stats_tick();   // logs every 5 s with MOTORACER_GPU_STATS (or MOTORACER_PROF)
 
 }  // namespace n3ds_gfx

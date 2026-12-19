@@ -1,6 +1,7 @@
 // citro3d context (docs/notes/30-3ds-port.md, Graphics): see gfx3ds.h.
 #include "gfx3ds.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -11,11 +12,15 @@
 using rt::fatal;
 using rt::log;
 
+extern "C" void C3Di_RenderQueueWaitDone(void);   // citro3d (internal, exported): waits until the GPU queue is idle
+
 namespace n3ds_gfx {
 
 uint16_t morton_x[1024], morton_y[1024];
 Stats stats{};
+RStats rstats{};
 bool cpu_frame_presented = false;
+uint64_t game_wait_us = 0;
 
 namespace {
 
@@ -33,16 +38,72 @@ float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {};
 bool cur_map_set = false, cur_eye_set = false, cur_texm_set = false;
 bool mirror = false;
 
-// Two per-frame arenas (vertices in the first 3/4, indices in the rest, both allocated upwards so
-// consecutive draws' indices are contiguous).
+// Three per-frame arenas, in turn (vertices in the first 3/4, indices in the rest, both allocated
+// upwards so consecutive draws' indices are contiguous): one recorded, one replayed by the render thread,
+// one drawn by the GPU. `ticket`: the frame that used it last.
 constexpr size_t ARENA_BYTES = 2u << 20, ARENA_VTX = ARENA_BYTES / 4 * 3;
+constexpr int NARENAS = 3;
 struct Arena {
     uint8_t *base = nullptr;
     size_t vtx = 0, idx = ARENA_VTX;
+    uint32_t ticket = 0;
 };
-Arena arenas[2];
+Arena arenas[NARENAS];
 int cur_arena = 0;
 bool arena_warned = false;
+
+// draw_quad's vertices: a small arena per executing frame (three in turn; frame_begin has waited for
+// the GPU to finish the frame two before).
+constexpr size_t QUAD_BYTES = 16u << 10;
+uint8_t *quad_mem[NARENAS] = {};
+size_t quad_used = 0;
+int quad_cur = 0;
+
+// tickets
+uint32_t issued_v = 0;                     // recording thread only
+std::atomic<uint32_t> done_v{0};           // written by the replaying thread (frame begin)
+
+// render thread
+LightLock job_lock;
+CondVar job_cv;
+void (*job_fn)(void *) = nullptr;          // queued job
+void *job_arg = nullptr;
+bool job_running = false;
+bool async_on = false;
+Thread render_thread = nullptr;
+
+uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
+
+void render_main(void *) {
+    for (;;) {
+        LightLock_Lock(&job_lock);
+        while (!job_fn) CondVar_Wait(&job_cv, &job_lock);
+        void (*fn)(void *) = job_fn;
+        void *arg = job_arg;
+        job_fn = nullptr;
+        job_running = true;
+        CondVar_Broadcast(&job_cv);
+        LightLock_Unlock(&job_lock);
+        fn(arg);
+        LightLock_Lock(&job_lock);
+        job_running = false;
+        CondVar_Broadcast(&job_cv);
+        LightLock_Unlock(&job_lock);
+    }
+}
+
+void start_render_thread() {
+    LightLock_Init(&job_lock);
+    CondVar_Init(&job_cv);
+    if (getenv("MOTORACER_3DS_SYNC")) { log("3ds gfx: render thread off (MOTORACER_3DS_SYNC)\n"); return; }
+    bool n3ds = false;
+    APT_CheckNew3DS(&n3ds);
+    if (!n3ds) { log("3ds gfx: old 3DS: replay on the game thread\n"); return; }
+    // core 2, below the audio threads (0x18) and above the game thread's 0x2f
+    render_thread = threadCreate(render_main, nullptr, 32 * 1024, 0x20, 2, true);
+    async_on = render_thread != nullptr;
+    log("3ds gfx: render thread %s\n", async_on ? "on core 2" : "failed: replay on the game thread");
+}
 
 uint32_t spread3(uint32_t v) { return (v & 1) | ((v & 2) << 1) | ((v & 4) << 2); }
 
@@ -88,6 +149,11 @@ void init() {
         a.base = static_cast<uint8_t *>(linearAlloc(ARENA_BYTES));
         if (!a.base) fatal("citro3d: vertex arena (linear memory) failed");
     }
+    for (uint8_t *&q : quad_mem) {
+        q = static_cast<uint8_t *>(linearAlloc(QUAD_BYTES));
+        if (!q) fatal("citro3d: quad arena (linear memory) failed");
+    }
+    start_render_thread();
     for (uint32_t i = 0; i < 1024; i++) {
         morton_x[i] = static_cast<uint16_t>((i >> 3) * 64 + spread3(i & 7));
         morton_y[i] = static_cast<uint16_t>(spread3(i & 7) << 1);
@@ -98,21 +164,73 @@ void init() {
 
 C3D_RenderTarget *target(Screen s) { return targets[s]; }
 
-void frame_begin(bool sync) {
+uint32_t issue() { return ++issued_v; }
+uint32_t issued() { return issued_v; }
+uint32_t done() { return done_v.load(std::memory_order_acquire); }
+
+void all_done() { done_v.store(issued_v, std::memory_order_release); }
+
+void wait_done(uint32_t t) {
+    if (t > issued_v || done() >= t) return;
+    const uint64_t t0 = now_us();
+    for (;;) {
+        if (done() >= t) break;
+        LightLock_Lock(&job_lock);
+        const bool idle = !job_fn && !job_running;
+        LightLock_Unlock(&job_lock);
+        if (idle) {   // nothing left to start: the GPU only has to finish what was submitted
+            C3Di_RenderQueueWaitDone();
+            all_done();
+            break;
+        }
+        svcSleepThread(100000);
+    }
+    game_wait_us += now_us() - t0;
+}
+
+bool async() { return async_on; }
+
+void post(void (*fn)(void *), void *arg) {
+    const uint64_t t0 = now_us();
+    LightLock_Lock(&job_lock);
+    while (job_fn) CondVar_Wait(&job_cv, &job_lock);
+    job_fn = fn;
+    job_arg = arg;
+    CondVar_Broadcast(&job_cv);
+    LightLock_Unlock(&job_lock);
+    game_wait_us += now_us() - t0;
+}
+
+void drain() {
+    if (!async_on) return;
+    const uint64_t t0 = now_us();
+    LightLock_Lock(&job_lock);
+    while (job_fn || job_running) CondVar_Wait(&job_cv, &job_lock);
+    LightLock_Unlock(&job_lock);
+    game_wait_us += now_us() - t0;
+}
+
+void frame_begin(bool sync, uint32_t ticket) {
     init();
     if (framing) return;
     // Vsync pacing only when ahead of the display: a frame that took longer than a refresh goes out at
     // once (C3D_FRAME_SYNCDRAW would always wait for the next vblank, turning 25 fps into 20).
+    const uint64_t t0 = now_us();
     static u32 last_vblank = 0;
     if (sync && C3D_FrameCounter(0) == last_vblank) C3D_FrameSync();
     if (sync) last_vblank = C3D_FrameCounter(0);
-    C3D_FrameBegin(0);
+    C3D_FrameBegin(0);   // waits for the GPU to finish the previous frame
+    if (ticket > 0 && done() < ticket - 1) done_v.store(ticket - 1, std::memory_order_release);
+    rstats.sync_wait_us += now_us() - t0;
     framing = true;
     cur_map_set = cur_eye_set = cur_texm_set = false;
+    quad_cur = (quad_cur + 1) % NARENAS;
+    quad_used = 0;
 }
 
 void frame_end() {
     if (!framing) return;
+    if (quad_used) GSPGPU_FlushDataCache(quad_mem[quad_cur], quad_used);
     C3D_FrameEnd(0);
     framing = false;
 }
@@ -160,8 +278,16 @@ uint16_t *alloc_indices(uint32_t n) {
     return p;
 }
 
-void arena_flip() {
-    cur_arena ^= 1;
+void arena_flush() {
+    const Arena &a = arenas[cur_arena];
+    if (a.vtx) GSPGPU_FlushDataCache(a.base, a.vtx);
+    if (a.idx > ARENA_VTX) GSPGPU_FlushDataCache(a.base + ARENA_VTX, a.idx - ARENA_VTX);
+}
+
+void arena_flip(uint32_t ticket) {
+    arenas[cur_arena].ticket = ticket;
+    cur_arena = (cur_arena + 1) % NARENAS;
+    wait_done(arenas[cur_arena].ticket);   // the GPU is done with the frame that used it
     arena_reset_current();
 }
 
@@ -216,9 +342,11 @@ void state_dirty() { state_epoch_v++; }
 
 void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c_tr, uint32_t c_bl, uint32_t c_br,
                C3D_Tex *tex, float u0, float v0, float u1, float v1) {
-    dx::gpu::TLVertex *v = alloc_vertices(4);
-    uint16_t *idx = alloc_indices(6);
-    if (!v || !idx) return;
+    constexpr size_t QB = 4 * sizeof(dx::gpu::TLVertex) + 16;
+    if (quad_used + QB > QUAD_BYTES) return;
+    auto *v = reinterpret_cast<dx::gpu::TLVertex *>(quad_mem[quad_cur] + quad_used);
+    auto *idx = reinterpret_cast<uint16_t *>(quad_mem[quad_cur] + quad_used + 4 * sizeof(dx::gpu::TLVertex));
+    quad_used += QB;
     v[0] = {x0, y0, 0.f, 1.f, c_tl, 0, u0, v0};
     v[1] = {x1, y0, 0.f, 1.f, c_tr, 0, u1, v0};
     v[2] = {x0, y1, 0.f, 1.f, c_bl, 0, u0, v1};
@@ -268,19 +396,26 @@ uint32_t tile_offset(uint32_t x, uint32_t y, uint32_t w) {
 void stats_tick() {
     static const bool on = getenv("MOTORACER_GPU_STATS") || getenv("MOTORACER_PROF");
     static uint64_t last = 0;
-    static uint64_t frames_at = 0;
+    static RStats prev{};
+    static uint64_t prev_wait = 0;
     if (!on) return;
     const uint64_t now = svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000);
     if (!last) last = now;
     if (now - last < 5000) return;
     const double secs = static_cast<double>(now - last) / 1000.0;
     last = now;
-    (void)frames_at;
-    log("3ds gpu: %.1f fps | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | present cpu %.2f ms/frame, "
-        "c3d cpu %.2f ms gpu %.2f ms | linear free %u KB\n",
-        stats.frames / secs, stats.draws, stats.merged, stats.tris, stats.clears, stats.flushes, stats.tex_converts,
-        stats.frames ? stats.cpu_present_us / 1000.0 / stats.frames : 0.0, C3D_GetProcessingTime(),
-        C3D_GetDrawingTime(), static_cast<unsigned>(linearSpaceFree() >> 10));
+    const RStats r = rstats;   // the render thread's counters (approximate snapshot)
+    const uint32_t frames = r.frames - prev.frames;
+    const double per = frames ? 1.0 / 1000.0 / frames : 0.0;
+    log("3ds gpu: %.1f fps | draws %u (merged %u) tris %u clears %u flushes %u texconv %u | replay %.2f ms/frame "
+        "(vsync/gpu wait %.2f), game: hand-over %.2f ms/frame (waiting %.2f) | c3d cpu %.2f ms gpu %.2f ms | "
+        "%s | linear free %u KB\n",
+        frames / secs, r.draws - prev.draws, stats.merged, r.tris - prev.tris, r.clears - prev.clears, stats.flushes,
+        stats.tex_converts, (r.cpu_present_us - prev.cpu_present_us) * per, (r.sync_wait_us - prev.sync_wait_us) * per,
+        stats.record_present_us * per, (game_wait_us - prev_wait) * per, C3D_GetProcessingTime(), C3D_GetDrawingTime(),
+        async_on ? "render thread" : "sync", static_cast<unsigned>(linearSpaceFree() >> 10));
+    prev = r;
+    prev_wait = game_wait_us;
     stats = Stats{};
 }
 
