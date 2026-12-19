@@ -56,6 +56,16 @@ struct Texture {
 };
 std::vector<std::pair<TexData *, uint32_t>> graveyard;   // (data, ticket of the frame being recorded then)
 
+// 8-bit paletted textures as 16-bit (RGB565, or RGBA5551 when colour-keyed) instead of RGBA8: half the
+// memory and the GPU's texture bandwidth; the game draws a 16-bit 565 picture (MOTORACER_3DS_TEX16=0: RGBA8).
+bool tex16() {
+    static const bool on = [] {
+        const char *e = getenv("MOTORACER_3DS_TEX16");
+        return e ? *e != '0' : true;
+    }();
+    return on;
+}
+
 void retire(TexData *d) {
     if (d) graveyard.push_back({d, g::issued() + 1});
 }
@@ -151,7 +161,9 @@ TexData *convert(Surface *s) {
     const bool keyed = s->ckey_src;
     const bool is1555 = s->gmask == 0x03E0, is4444 = s->gmask == 0x00F0;
     GPU_TEXCOLOR fmt;
-    if (s->bpp == 8) fmt = GPU_RGBA8;
+    const bool pal16 = s->bpp == 8 && tex16();
+    if (s->bpp == 8 && !pal16) fmt = GPU_RGBA8;
+    else if (pal16) fmt = keyed ? GPU_RGBA5551 : GPU_RGB565;
     else if (is4444) fmt = GPU_RGBA4;
     else if (is1555 || keyed) fmt = GPU_RGBA5551;
     else fmt = GPU_RGB565;
@@ -173,6 +185,29 @@ TexData *convert(Surface *s) {
     if (garbage_fill()) {
         auto *o = static_cast<uint16_t *>(d->tex.data);
         for (size_t i = 0; i < d->tex.size / 2; i++) o[i] = 0xF81F;
+    }
+    if (pal16) {
+        uint16_t pal[256];
+        for (int i = 0; i < 256; i++) {
+            const uint32_t e = s->palette ? s->palette->entries[i] : static_cast<uint32_t>(i * 0x010101);
+            const uint32_t r = e & 0xFF, gg = (e >> 8) & 0xFF, b = (e >> 16) & 0xFF;   // PALETTEENTRY R, G, B
+            pal[i] = keyed ? static_cast<uint16_t>((r >> 3) << 11 | (gg >> 3) << 6 | (b >> 3) << 1 | 1)
+                           : static_cast<uint16_t>((r >> 3) << 11 | (gg >> 2) << 5 | (b >> 3));
+        }
+        if (keyed)
+            for (uint32_t i = s->ckey_lo; i <= s->ckey_hi && i < 256; i++) pal[i] &= 0xFFFEu;
+        static std::vector<uint16_t> px;
+        px.resize(static_cast<size_t>(tw) * th);
+        for (uint32_t y = 0; y < s->h; y++) {
+            const uint8_t *row = M + s->mem + y * s->pitch;
+            uint16_t *o = &px[static_cast<size_t>(y) * tw];
+            for (uint32_t x = 0; x < s->w; x++) o[x] = pal[row[x]];
+        }
+        finish_texels<uint16_t>(px.data(), s->w, s->h, tw, th,
+                                keyed ? Fmt<uint16_t>{1, 0xFFFE} : Fmt<uint16_t>{0, 0xFFFF});
+        tile_into<uint16_t>(px.data(), tw, th, static_cast<uint16_t *>(d->tex.data));
+        GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
+        return d;
     }
     if (s->bpp == 8) {
         uint32_t pal[256];
@@ -1001,6 +1036,11 @@ void download_target() {
 // ---------- dx::gpu ----------
 bool init() {
     g::init();
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        log("3ds d3d: paletted textures %s\n", tex16() ? "16-bit (MOTORACER_3DS_TEX16=0: RGBA8)" : "RGBA8");
+    }
     return true;
 }
 
