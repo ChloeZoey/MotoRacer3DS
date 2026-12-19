@@ -630,6 +630,19 @@ void bars(const Frame &f, g::Screen scr) {
 // the gauge needles are small models at those depths inside their dials (desktop hud_record / hud_apply).
 // Elements in the left / right thirds (speed and rev gauges, lap / time / position) move to the bottom
 // screen; centred messages (countdown, GET READY, lap banners, the race-end place) stay on the top.
+// The gauges' scale on the bottom screen: 1.5 by default (2x took 190x136 of the 320x240 screen: the
+// owner's "a bit too big"), MOTORACER_3DS_GAUGES=1|1.5|2. Point-sampled like the rest of the HUD: at
+// 1.5 game pixels alternate 2 and 1 screen pixels; the texel rewrite (snap_sprite_texels) keeps every
+// sample inside its own texel, so nothing of the neighbours shows.
+float gauge_scale() {
+    static const float k = [] {
+        const char *e = getenv("MOTORACER_3DS_GAUGES");
+        const float v = e ? static_cast<float>(atof(e)) : 1.5f;
+        return v == 1.f || v == 2.f ? v : 1.5f;
+    }();
+    return k;
+}
+
 void hud_layout() {
     elem_place.clear();
     const float W = static_cast<float>(g_w), H = static_cast<float>(g_h);
@@ -724,7 +737,8 @@ void hud_layout() {
         // anchors: the band's corner / edge -> the bottom screen's (with a small margin when enlarged)
         // anchored by the group's own box (not the band's edge: the gauges' box does not reach it), whole
         // pixels so every texel stays k x k pixels
-        const float ax = right ? gr.b.x1 : gr.b.x0, bx = right ? BW - M : M;
+        // (left groups by the band's edge: their boxes start at x 0 or 1 as elements come and go)
+        const float ax = right ? gr.b.x1 : 0.f, bx = right ? BW - M : M;
         const float ay = row == 0 ? gr.b.y0 : row == 2 ? gr.b.y1 : (gr.b.y0 + gr.b.y1) * 0.5f;
         const float by = row == 0 ? M : row == 2 ? BH - M : ay * BH / H;
         p.tx = std::round(bx - ax * k);
@@ -741,43 +755,28 @@ void hud_layout() {
     for (int oi = 0; oi < 6; oi++) {
         const int gi = order[oi];
         if (!groups[gi].used) continue;
-        // integer scales only: a point-sampled 1.5x makes uneven texels, a filtered one blurs and pulls in
-        // the atlas neighbours
-        static const float ks[2] = {2.f, 1.f};
-        bool first = placed.empty();   // the gauges (placed first) take 2x whenever it fits the screen
-        for (float k : ks) {
-            Box bb;
-            Place p = place(gi, k, &bb);
-            bool ok = k == 1.f || (bb.x0 >= 0 && bb.x1 <= BW && bb.y0 >= 0 && bb.y1 <= BH);
-            for (const Box &o : placed) ok = ok && (k == 1.f || !overlap(bb, o));
-            if (k == 1.f) {
-                // 1:1 and still in the way of a group placed before (a transient list next to the 2x
-                // gauges): slid towards the middle row until it is free, if it can be
-                auto hits = [&](const Box &b) {
-                    for (const Box &o : placed) if (overlap(b, o)) return true;
-                    return false;
-                };
-                const int row = gi % 3;
-                const float dir = row == 2 ? -2.f : 2.f;
-                for (float dy = dir; hits(bb) && std::fabs(dy) < BH; dy += dir) {
-                    Box t = bb;
-                    t.y0 += dy; t.y1 += dy;
-                    if (t.y0 < 0 || t.y1 > BH) break;
-                    if (!hits(t)) { bb = t; p.ty += dy; }
-                }
-            }
-            for (int oj = oi + 1; oj < 6 && ok && k > 1.f && !first; oj++) {
-                if (!groups[order[oj]].used) continue;
-                Box ob;
-                place(order[oj], 1.f, &ob);
-                ok = !overlap(bb, ob);
-            }
-            if (ok) {
-                groups[gi].p = p;
-                placed.push_back(bb);
-                break;
-            }
+        // One fixed scale per group for the whole race, whatever else is on screen (the owner saw the
+        // top-right group at 2x for the first frames, until the TIME / POS lines below it appeared):
+        // the gauges (bottom right) at gauge_scale(), everything else 1:1.
+        const float k = gi == 5 ? gauge_scale() : 1.f;
+        Box bb;
+        Place p = place(gi, k, &bb);
+        // in the way of a group placed before (the transient start list next to the gauges): slid
+        // towards the middle row until it is free, if it can be
+        auto hits = [&](const Box &b) {
+            for (const Box &o : placed) if (overlap(b, o)) return true;
+            return false;
+        };
+        const int row = gi % 3;
+        const float dir = row == 2 ? -2.f : 2.f;
+        for (float dy = dir; hits(bb) && std::fabs(dy) < BH; dy += dir) {
+            Box t = bb;
+            t.y0 += dy; t.y1 += dy;
+            if (t.y0 < 0 || t.y1 > BH) break;
+            if (!hits(t)) { bb = t; p.ty += dy; }
         }
+        groups[gi].p = p;
+        placed.push_back(bb);
         if (changed)
             log("3ds hud: group %d box %.0f,%.0f..%.0f,%.0f -> scale %.1f at %.0f,%.0f\n", gi, groups[gi].b.x0, groups[gi].b.y0,
                 groups[gi].b.x1, groups[gi].b.y1, groups[gi].p.s, groups[gi].p.tx, groups[gi].p.ty);
