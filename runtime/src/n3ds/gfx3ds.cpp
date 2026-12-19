@@ -78,7 +78,33 @@ Thread render_thread = nullptr;
 
 uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
 
+// Hang watchdog (hardware debugging): each thread notes the step it is in; if no frame is presented for 10 s
+// (loads stall ~3-5 s), sdmc:/3ds/MotoRacer/hang.txt gets both threads' steps (written directly: the log may be stuck).
+volatile const char *stage_game = "start";
+volatile const char *stage_render = "idle";
+volatile uint32_t frames_out = 0;
+#define STAGE(s) (in_render_thread ? stage_render : stage_game) = (s)
+thread_local bool in_render_thread = false;
+
+void watchdog_main(void *) {
+    uint32_t last = frames_out;
+    int still = 0;
+    bool written = false;
+    for (;;) {
+        svcSleepThread(500000000LL);
+        if (frames_out != last) { last = frames_out; still = 0; written = false; continue; }
+        if (++still < 20 || written) continue;
+        written = true;
+        if (FILE *f = fopen("sdmc:/3ds/MotoRacer/hang.txt", "a")) {
+            fprintf(f, "no frame for 10 s after %lu frames: game thread at \"%s\", render thread at \"%s\", async %d\n",
+                    static_cast<unsigned long>(frames_out), stage_game, stage_render, async_on ? 1 : 0);
+            fclose(f);
+        }
+    }
+}
+
 void render_main(void *) {
+    in_render_thread = true;
     for (;;) {
         LightLock_Lock(&job_lock);
         while (!job_fn) CondVar_Wait(&job_cv, &job_lock);
@@ -88,7 +114,9 @@ void render_main(void *) {
         job_running = true;
         CondVar_Broadcast(&job_cv);
         LightLock_Unlock(&job_lock);
+        stage_render = "job";
         fn(arg);
+        stage_render = "idle";
         LightLock_Lock(&job_lock);
         job_running = false;
         CondVar_Broadcast(&job_cv);
@@ -99,7 +127,13 @@ void render_main(void *) {
 void start_render_thread() {
     LightLock_Init(&job_lock);
     CondVar_Init(&job_cv);
-    if (getenv("MOTORACER_3DS_SYNC")) { log("3ds gfx: render thread off (MOTORACER_3DS_SYNC)\n"); return; }
+    threadCreate(watchdog_main, nullptr, 8 * 1024, 0x19, -2, true);
+    // The render thread hung a real New 3DS at the first frame (2026-12-19, owner's console): off unless
+    // MOTORACER_3DS_ASYNC=1 until that is understood (the watchdog's hang.txt says where it stops).
+    if (!getenv("MOTORACER_3DS_ASYNC") || getenv("MOTORACER_3DS_SYNC")) {
+        log("3ds gfx: render thread off (MOTORACER_3DS_ASYNC=1 turns it on)\n");
+        return;
+    }
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
     if (!n3ds) { log("3ds gfx: old 3DS: replay on the game thread\n"); return; }
@@ -203,7 +237,9 @@ void wait_done(uint32_t t) {
         const bool idle = !job_fn && !job_running;
         LightLock_Unlock(&job_lock);
         if (idle) {   // nothing left to start: the GPU only has to finish what was submitted
+            STAGE("wait_done: C3Di_RenderQueueWaitDone");
             C3Di_RenderQueueWaitDone();
+            STAGE("wait_done: done");
             all_done();
             break;
         }
@@ -216,6 +252,7 @@ bool async() { return async_on; }
 
 void post(void (*fn)(void *), void *arg) {
     const uint64_t t0 = now_us();
+    STAGE("post: waiting for the render thread");
     LightLock_Lock(&job_lock);
     while (job_fn) CondVar_Wait(&job_cv, &job_lock);
     job_fn = fn;
@@ -228,9 +265,11 @@ void post(void (*fn)(void *), void *arg) {
 void drain() {
     if (!async_on) return;
     const uint64_t t0 = now_us();
+    STAGE("drain");
     LightLock_Lock(&job_lock);
     while (job_fn || job_running) CondVar_Wait(&job_cv, &job_lock);
     LightLock_Unlock(&job_lock);
+    STAGE("drain: done");
     game_wait_us += now_us() - t0;
 }
 
@@ -241,9 +280,12 @@ void frame_begin(bool sync, uint32_t ticket) {
     // once (C3D_FRAME_SYNCDRAW would always wait for the next vblank, turning 25 fps into 20).
     const uint64_t t0 = now_us();
     static u32 last_vblank = 0;
+    STAGE("frame_begin: C3D_FrameSync");
     if (sync && C3D_FrameCounter(0) == last_vblank) C3D_FrameSync();
     if (sync) last_vblank = C3D_FrameCounter(0);
+    STAGE("frame_begin: C3D_FrameBegin");
     C3D_FrameBegin(0);   // waits for the GPU to finish the previous frame
+    STAGE("frame: recording GPU commands");
     if (ticket > 0 && done() < ticket - 1) done_v.store(ticket - 1, std::memory_order_release);
     rstats.sync_wait_us += now_us() - t0;
     framing = true;
@@ -255,7 +297,10 @@ void frame_begin(bool sync, uint32_t ticket) {
 void frame_end() {
     if (!framing) return;
     if (quad_used) GSPGPU_FlushDataCache(quad_mem[quad_cur], quad_used);
+    STAGE("frame_end: C3D_FrameEnd");
     C3D_FrameEnd(0);
+    STAGE("frame_end: done");
+    frames_out = frames_out + 1;
     framing = false;
 }
 
