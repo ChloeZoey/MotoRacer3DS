@@ -358,7 +358,7 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   screen: "a bit too big"). A group that would overlap one placed before (the gauges first) slides
   towards the middle row (the transient start list at the bottom left). Speed Bay: lap / lap time top
   left, best lap (+ the best-lap list after a lap) and TIME / POS top right, gauges bottom right; the
-  middle-left stays free for a later map / rear view. The big dial's right side is cut at the band's
+  middle-left holds the track map (below). The big dial's right side is cut at the band's
   edge by the game itself (400-wide mode), as before.
   `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes (`MOTORACER_3DS_DUMP_VERTS=2`:
   the HUD draws' vertices only).
@@ -373,6 +373,47 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   staged `game/data/bestscor.dat` from the GOG copy first, or earlier test records change what TOP 5
   shows.
 - HUD draws are drawn at screen depth in both eyes.
+
+### Track map on the bottom screen (2026-12-19)
+Owner: "see if you can either put a map or reverse view behind the HUD". A rear view is a second 3D
+render of the scene (game-side camera, transform, faces, polygon setup and the GPU drawing it again,
+on top of the stereo pair): too costly while races are near the frame budget. A map is a few hundred
+small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp: `Frame::map`,
+`n3ds_map::snapshot` in `render()` (race presents, before the arena flush), `n3ds_map::draw` in
+`bottom_screen()` (after the gradient, before the HUD replay).
+- Data (guest memory, as dev_warp.cpp / dev_trace.cpp / native_race_e.cpp read it): track object
+  `0x52c108` = {sector array, count `[0x52c10c]`}, 252-byte sectors, +0 the centre point (x, y, z) —
+  the loop the riders and the AI follow (Speed Bay 788 sectors, the others 648-1048); bikes `0x581218 +
+  0x3209 * i`, i = 1 .. `[0x509bac]` - 1 (the bike draw loop 0x458b80), active when `[+0x68]`, position
+  `+0x30` (x, y, z); the player's index `[0x508834]`.
+- Outline: built on the game thread when the sector array, count or sector 0's centre change (a new
+  track): x right / z up (the view from above), the box and turn (15-degree steps, unturned unless a
+  turn gains 10%) that show it largest — tall box 8,30..168,232 (left of the gauges, under lap / time)
+  or wide box 8,30..228,160 (above the gauges) — then the centre line simplified to within 0.3 pixel
+  (chords up to 40 px: 65-112 points per track) and drawn as a ribbon (core 1.8 px, 0.7 px fringes
+  fading to alpha 0: the PICA has no line smoothing) plus a start / finish tick at sector 0. One linear
+  block (vertices + indices, 270-460 vertices), flushed once; the previous track's block is freed when
+  `g::done()` passes the ticket issued when it was replaced.
+- Riders: each frame a 13-vertex soft disc per rider (opponents near white r 1.9, the player amber r 2.8
+  in a dark ring), written into the frame's recording arena (`g::alloc_vertices`), so the hand-over's
+  `arena_flush` covers them; one static index buffer (40 discs) in linear memory, flushed once. Riders
+  outside the track's extent (+5%) are skipped; no dots, no outline when the data is not sane (count
+  8..20000, array inside guest memory, finite centres). Only race frames draw it (menus never); in the
+  pause menu and replays the data is there and the map stays.
+- Drawn flat on the bottom screen (eye 0, its own blend / TEV state, then `state_dirty()`), so the 3D
+  slider has no effect (checked with `MOTORACER_3D_FORCE=1`). No depth test or write: the HUD is
+  replayed over it.
+- Cost (Azahar, emulated time, `MOTORACER_GPU_STATS=1` logs `3ds map: per frame snapshot X us (game
+  thread), draw Y us (replay), N triangles` every 600 race frames): snapshot 25 us, draw (citro3d
+  command building) 31 us, 882-1116 triangles (outline ~430-670, dots 24 x 18). The c3d cpu / gpu
+  averages showed no difference on / off beyond run-to-run noise (Azahar's GPU times are not
+  hardware's). GPU: two draws of tiny triangles (a few thousand pixels): expected well under 0.1 ms.
+- Checked in Azahar: Speed Bay and five more tracks the select page reaches (668, 648, 716, 1048, 848 sectors), Speed Bay
+  in Reverse mode (`MOTORACER_UNLOCK=reverse`: same sectors, the riders go the other way),
+  `MOTORACER_3DS_GARBAGE=1` (no magenta). The game's own transient start lines (group 2, "FORMAT ...",
+  a few frames) cover the map briefly.
+- `MOTORACER_3DS_MAP=0` turns it off. Open: hardware look (size of the dots and line on the real
+  screen) and cost; the remaining tracks of the list (dirt tracks, Fun Fair / Sea of Sand) unchecked.
 
 ### Stereo 3D (reworked 2026-12-19 after the owner's first hardware run)
 - Everywhere the slider is above 0.02: races, the intro, the menus. Both eyes replay the same recording
