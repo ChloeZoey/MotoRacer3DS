@@ -8,6 +8,8 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <atomic>
+#include <cstdlib>
 #include <mutex>
 
 #ifdef __3DS__
@@ -536,12 +538,18 @@ void scan_results(const std::vector<Found> &got) {
         }
 }
 
+// Stop request for the worker (exit): set by stop_worker, the worker leaves its loop at the next turn.
+std::atomic<bool> worker_stop{false};
+#ifdef __3DS__
+Thread worker_thread = nullptr;
+#endif
+
 #ifdef __3DS__
 void worker_main(void *) {
 #else
 void worker_main() {
 #endif
-    for (;;) {
+    while (!worker_stop.load(std::memory_order_acquire)) {
         bool scan = false;
         uint32_t ms = 0;
         {
@@ -574,9 +582,11 @@ void start_worker() {
 #ifdef __3DS__
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
-    // New 3DS: the third core; old 3DS: the application core, above the game thread (it mostly sleeps)
-    if (!threadCreate(worker_main, nullptr, 16 * 1024, 0x28, n3ds ? 2 : 0, true))
-        threadCreate(worker_main, nullptr, 16 * 1024, 0x28, -2, true);
+    // New 3DS: the third core; old 3DS: the application core, above the game thread (it mostly sleeps).
+    // Joinable: at exit it must be gone before libctru frees the heap its stack is in (stop_worker).
+    worker_thread = threadCreate(worker_main, nullptr, 16 * 1024, 0x28, n3ds ? 2 : 0, false);
+    if (!worker_thread) worker_thread = threadCreate(worker_main, nullptr, 16 * 1024, 0x28, -2, false);
+    atexit([] { stop_worker(); });
 #else
     std::thread(worker_main).detach();
 #endif
@@ -616,6 +626,22 @@ template <class F> bool wait_for(F done, uint32_t ms) {
 }
 
 }  // namespace
+
+// At exit (atexit; also first thing in the local-wireless exit handler, before udsExit): the worker must
+// not outlive the program. libctru frees the heap its stack lives in and returns to the Homebrew
+// Launcher; a worker still waking every 4 ms then faults on its own stack (owner's crash dump: data abort
+// on core 2 in pthread_mutex_lock from worker_main, the fault address just below its stack pointer).
+void stop_worker() {
+    if (!st.worker_on || worker_stop.exchange(true)) return;
+#ifdef __3DS__
+    if (worker_thread) {
+        // a scan in progress returns within its scan time (~0.7 s)
+        if (R_SUCCEEDED(threadJoin(worker_thread, 3000000000ULL))) threadFree(worker_thread);
+        else rt::log("net: the worker thread did not stop in 3 s\n");
+        worker_thread = nullptr;
+    }
+#endif
+}
 
 bool available() {
     std::lock_guard<std::recursive_mutex> lock(st.mu);

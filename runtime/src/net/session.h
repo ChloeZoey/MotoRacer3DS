@@ -44,6 +44,7 @@ struct Message {
 };
 
 bool available();            // the build has a transport
+void stop_worker();          // at exit: the background worker thread ends (and is joined on the 3DS)
 const char *provider_name(); // its name for the game's connection list
 
 // Sessions of `app` seen lately: scans run in the background; a first call (or one after a pause)

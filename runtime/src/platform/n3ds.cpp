@@ -140,10 +140,14 @@ void game_thread(void *arg) {
 // MOTORACER_PROF: a thread on another core reads prof_region every interval (New 3DS: core 2, next to
 // the audio thread; old 3DS: none, the system core is the audio thread's)
 struct Sampler { uint32_t us; void (*tick)(); };
+// Stopped and joined at exit: libctru frees the heap (the thread's stack) before returning to the
+// Homebrew Launcher, and a thread still waking then faults (see net::stop_worker).
+volatile bool sampler_stop = false;
+Thread sampler = nullptr;
 void sampler_thread(void *arg) {
     const Sampler sm = *static_cast<Sampler *>(arg);
     delete static_cast<Sampler *>(arg);
-    for (;;) {
+    while (!sampler_stop) {
         svcSleepThread(static_cast<s64>(sm.us) * 1000);
         sm.tick();
     }
@@ -169,7 +173,14 @@ public:
         if (!n3ds) return false;
         auto *arg = new Sampler{us, tick};
         // above the audio thread: a sample is a few instructions
-        if (threadCreate(sampler_thread, arg, 4096, 0x18, 2, true)) return true;
+        sampler = threadCreate(sampler_thread, arg, 4096, 0x18, 2, false);
+        if (sampler) {
+            atexit([] {
+                sampler_stop = true;
+                if (R_SUCCEEDED(threadJoin(sampler, 1000000000ULL))) threadFree(sampler);
+            });
+            return true;
+        }
         delete arg;
         return false;
     }

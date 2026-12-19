@@ -12,6 +12,7 @@
 #include <SDL3/SDL.h>
 
 #include "link.h"
+#include "session.h"
 #include "runtime.h"
 
 namespace net {
@@ -32,6 +33,7 @@ bool uds_start() {
     }
     uds_up = true;
     atexit([] {
+        stop_worker();   // registered later than the worker's own handler, so this one runs first
         udsExit();
         uds_up = false;
     });
