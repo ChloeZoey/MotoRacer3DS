@@ -153,8 +153,10 @@ int32_t q15(float g) { return static_cast<int32_t>(std::min(g, 1.f) * 32768.f + 
 size_t voice_cap() {
     static const size_t cap = [] {
         if (const char *e = getenv("MOTORACER_MIX_VOICES")) return static_cast<size_t>(atoi(e));
-#ifdef __PSP__
+#if defined(__PSP__)
         return size_t{10};
+#elif defined(__3DS__)
+        return size_t{16};   // old 3DS: the mixer shares 30% of the 268 MHz system core
 #else
         return size_t{0};
 #endif
@@ -203,8 +205,9 @@ void make_voice(Buffer *b) {
     if (b->primary || b->voice) return;
     if (!mix_stream) {
         mix_rate = host::audio_device_rate();
-#ifdef __PSP__
-        mix_rate /= 2;   // 22050 Hz (the game's sounds are 5-22 kHz): half the mixing; the PSP output upsamples
+#if defined(__PSP__) || defined(__3DS__)
+        mix_rate /= 2;   // 22050 Hz (the game's sounds are 5-22 kHz): half the mixing; the PSP output upsamples,
+                         // the 3DS DSP resamples (sdl_3ds.cpp)
 #endif
         SDL_AudioSpec spec{SDL_AUDIO_S16LE, 2, static_cast<int>(mix_rate)};
         mix_stream = host::audio_open_source(spec, mix);

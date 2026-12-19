@@ -28,7 +28,7 @@ uint32_t ring_pos = 0;
 
 std::recursive_mutex log_mu;   // the audio thread logs too (the PSP closes and reopens the file per line)
 
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
 // Real PSP: the memory stick's file size is only updated when the file is closed, so a hang or
 // power-off loses what was written since. Closing and reopening (or even a write per line) costs
 // milliseconds: hundreds of lines per load screen, the profiler's report inside the present. The
@@ -46,11 +46,16 @@ void sync_log(bool force) {
     synced_lines++;
     synced_at = now;
     unsynced = false;
+#ifdef __3DS__
+    fflush(log_file);   // libctru's SD writes are committed as they happen (FS_WRITE_FLUSH): no reopen
+#else
     fclose(log_file);
     log_file = fopen(log_path.c_str(), "a");
     if (log_file) setvbuf(log_file, nullptr, _IOFBF, 4096);
+#endif
 }
 #endif
+// 3DS: the same rule; an SD write costs milliseconds (one per line was hundreds per load screen).
 
 void vout(const char *fmt, va_list ap) {
     std::lock_guard<std::recursive_mutex> lock(log_mu);
@@ -59,7 +64,7 @@ void vout(const char *fmt, va_list ap) {
     vfprintf(stderr, fmt, ap);
     if (log_file) {
         vfprintf(log_file, fmt, ap2);
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
         unsynced = true;
         sync_log(false);
 #else
@@ -93,8 +98,10 @@ void open_log_file() {
     log_path = dir + "/motoracer.log";
     h.fs.rename(log_path, log_path + ".1");
     log_file = fopen(log_path.c_str(), "w");
-#ifdef __PSP__
+#if defined(__PSP__)
     if (log_file) setvbuf(log_file, nullptr, _IOFBF, 4096);   // PSP-1000 memory; synced by sync_log
+#elif defined(__3DS__)
+    if (log_file) setvbuf(log_file, nullptr, _IOFBF, 16 << 10);   // synced by sync_log
 #else
     if (log_file) setvbuf(log_file, nullptr, _IOLBF, 1 << 16);
 #endif
@@ -136,7 +143,7 @@ void log_flush_queued() {
         lines.swap(queued);
     }
     if (!lines.empty()) out("%s", lines.c_str());
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
     std::lock_guard<std::recursive_mutex> lock(log_mu);
     sync_log(false);   // lines written less than a second ago
 #endif
@@ -159,7 +166,7 @@ void dump_state() {
     if (log_file) {
         plat::host().crash.write_backtrace(log_file);
         fflush(log_file);
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
         std::lock_guard<std::recursive_mutex> lock(log_mu);
         unsynced = true;
         sync_log(true);

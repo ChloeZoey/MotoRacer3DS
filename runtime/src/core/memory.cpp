@@ -14,6 +14,9 @@
 size_t psp_host_stack_used();
 namespace rt { void malloc_trace_log(); }
 #endif
+#ifdef __3DS__
+namespace n3ds { void log_memory(const char *when); }
+#endif
 #include <string>
 #include <vector>
 #include <map>
@@ -172,7 +175,13 @@ void memory_init() {
             sceKernelTotalFreeMemSize() / 1048576.0);
     }
 #endif
+#ifdef __3DS__
+    n3ds::log_memory("start");
+#endif
     uint8_t *block = vm.reserve(GUEST_HI - GUEST_LO);
+#ifdef __3DS__
+    log("memory: guest block %.2f MB at %p\n", (GUEST_HI - GUEST_LO) / 1048576.0, static_cast<void *>(block));
+#endif
 #ifdef __PSP__
     log("memory: guest block at %p\n", static_cast<void *>(block));
 #endif
@@ -383,6 +392,9 @@ void memory_stats_log() {
 #ifdef __PSP__
     log("memstats: host stack used %zu KB of %llu KB\n", psp_host_stack_used() / 1024,
         static_cast<unsigned long long>(HOST_STACK_BYTES / 1024));
+#endif
+#ifdef __3DS__
+    n3ds::log_memory("game loaded");
 #endif
 #ifdef __PSP__
     // host side: newlib malloc (runtime, SDL, converted textures, the guest block) and the kernel's

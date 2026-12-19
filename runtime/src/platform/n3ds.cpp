@@ -16,6 +16,76 @@
 #include "runtime.h"
 #include "buffered_file.h"
 
+// ---------- memory: the application heap / linear heap split (before main) ----------
+// libctru's default gives the application heap at most 24 MB when the linear heap would exceed 32 MB,
+// and half of the memory otherwise. Here: the guest block (~24 MB, memalign from the application
+// heap), the runtime's own data and newlib's malloc need the application heap; the GPU (textures,
+// vertex / command buffers, frame buffers) and the DSP (wave buffers) need linear memory. The linear
+// heap gets a fixed share and the application heap the rest:
+//   - old 3DS from the Homebrew Launcher (64 MB, ~56 MB left after the program): 20 MB linear;
+//   - more memory (New 3DS: 124 MB, ~116 MB left): 40 MB linear.
+// Decided before main (the environment file is read later); the figures are logged at start
+// (n3ds::log_memory).
+extern "C" {
+extern u32 __ctru_heap, __ctru_heap_size, __ctru_linear_heap, __ctru_linear_heap_size;
+extern char *fake_heap_start, *fake_heap_end;
+u32 n3ds_mem_remaining = 0;
+
+void __system_allocateHeaps(void) {
+    Handle reslimit = 0;
+    s64 max_commit = 0, cur_commit = 0;
+    ResourceLimitType type = RESLIMIT_COMMIT;
+    if (R_FAILED(svcGetResourceLimit(&reslimit, CUR_PROCESS_HANDLE))) svcBreak(USERBREAK_PANIC);
+    svcGetResourceLimitLimitValues(&max_commit, reslimit, &type, 1);
+    svcGetResourceLimitCurrentValues(&cur_commit, reslimit, &type, 1);
+    svcCloseHandle(reslimit);
+    const u32 remaining = static_cast<u32>(max_commit - cur_commit) & ~0xFFFu;
+    n3ds_mem_remaining = remaining;
+    u32 linear = remaining >= (80u << 20) ? (40u << 20) : (20u << 20);
+    if (linear > remaining / 2) linear = (remaining / 2) & ~0xFFFu;
+    __ctru_linear_heap_size = linear;
+    __ctru_heap_size = remaining - linear;
+    if (R_FAILED(svcControlMemory(&__ctru_heap, OS_HEAP_AREA_BEGIN, 0, __ctru_heap_size, MEMOP_ALLOC,
+                                  static_cast<MemPerm>(MEMPERM_READ | MEMPERM_WRITE))))
+        svcBreak(USERBREAK_PANIC);
+    if (R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size, MEMOP_ALLOC_LINEAR,
+                                  static_cast<MemPerm>(MEMPERM_READ | MEMPERM_WRITE))))
+        svcBreak(USERBREAK_PANIC);
+    mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
+    fake_heap_start = reinterpret_cast<char *>(__ctru_heap);
+    fake_heap_end = fake_heap_start + __ctru_heap_size;
+}
+}
+
+namespace n3ds {
+// FPSCR for every thread that runs game code: the kernel starts threads with 0x03C00000 (flush to
+// zero, default NaN, round toward ZERO); the x87 code expects round to nearest, so RMode = 0. Flush
+// to zero and default NaN stay (RunFast: the VFP11 never bounces to its support code), every
+// exception trap stays disabled (x87 exceptions are masked in the game too).
+constexpr uint32_t kFpscr = 0x03000000;
+uint32_t fpscr() {
+    uint32_t v;
+    asm volatile("vmrs %0, fpscr" : "=r"(v));
+    return v;
+}
+void fpscr_set_game() {
+    uint32_t v = kFpscr;
+    asm volatile("vmsr fpscr, %0" : : "r"(v));
+}
+
+void log_memory(const char *when) {
+    struct mallinfo mi = mallinfo();
+    bool n3ds = false;
+    APT_CheckNew3DS(&n3ds);
+    rt::log("memory (%s): %s 3DS, application region %.1f MB (free %.2f MB), left at start %.1f MB -> app heap %.1f MB "
+            "(malloc in use %.2f MB, arena %.2f MB), linear heap %.1f MB (free %.2f MB)\n",
+            when, n3ds ? "New" : "old", osGetMemRegionSize(MEMREGION_APPLICATION) / 1048576.0,
+            osGetMemRegionFree(MEMREGION_APPLICATION) / 1048576.0, n3ds_mem_remaining / 1048576.0,
+            __ctru_heap_size / 1048576.0, mi.uordblks / 1048576.0, mi.arena / 1048576.0,
+            __ctru_linear_heap_size / 1048576.0, linearSpaceFree() / 1048576.0);
+}
+}  // namespace n3ds
+
 namespace plat {
 
 namespace {
@@ -35,8 +105,25 @@ public:
 
 void game_thread(void *arg) {
     void (*fn)() = reinterpret_cast<void (*)()>(arg);
-    rt::log("game thread started\n");
+    const uint32_t before = n3ds::fpscr();
+    n3ds::fpscr_set_game();
+    s32 prio = 0;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    rt::log("game thread started (core %d, priority 0x%lx, FPSCR %08lx -> %08lx)\n", svcGetProcessorID(),
+            static_cast<long>(prio), static_cast<unsigned long>(before), static_cast<unsigned long>(n3ds::fpscr()));
     fn();
+}
+
+// MOTORACER_PROF: a thread on another core reads prof_region every interval (New 3DS: core 2, next to
+// the audio thread; old 3DS: none, the system core is the audio thread's)
+struct Sampler { uint32_t us; void (*tick)(); };
+void sampler_thread(void *arg) {
+    const Sampler sm = *static_cast<Sampler *>(arg);
+    delete static_cast<Sampler *>(arg);
+    for (;;) {
+        svcSleepThread(static_cast<s64>(sm.us) * 1000);
+        sm.tick();
+    }
 }
 
 class CtrExecution final : public Execution {
@@ -53,7 +140,16 @@ public:
         threadFree(t);
         return true;
     }
-    bool start_sampler(uint32_t, void (*)()) override { return false; }
+    bool start_sampler(uint32_t us, void (*tick)()) override {
+        bool n3ds = false;
+        APT_CheckNew3DS(&n3ds);
+        if (!n3ds) return false;
+        auto *arg = new Sampler{us, tick};
+        // above the audio thread: a sample is a few instructions
+        if (threadCreate(sampler_thread, arg, 4096, 0x18, 2, true)) return true;
+        delete arg;
+        return false;
+    }
 };
 
 class CtrCrashReporter final : public CrashReporter {
