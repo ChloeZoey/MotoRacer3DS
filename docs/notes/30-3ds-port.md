@@ -182,13 +182,40 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
 (`25-psp-port.md`, `d3d_ge.cpp`): draws recorded per frame, replayed at present.
 
 ### Pipeline
-- Targets: top left / right 240x400 RGBA8 + D24S8, bottom 240x320; output RGB8. Screens are rotated:
+- Targets: top left / right 240x400, bottom 240x320, RGB565 colour (the game's own back buffer is
+  16-bit 565: same picture, half the colour bandwidth of RGBA8; `MOTORACER_3DS_RGBA8=1` for RGBA8) +
+  24-bit depth without stencil; output RGB8. Clears go through `g::clear` (memory fills write the
+  buffer's own format: 565 values for 16-bit buffers). Screens are rotated:
   the map is clip.x = 1 - 2*y/240, clip.y = 1 - 2*x/W (uniforms `mapx`, `mapy`, dot products with
   (sx, sy, 1)), so screen-space D3DTLVERTEXes go to the GPU unchanged: the vertex buffer is the game's
   32-byte vertices (attributes: float4 position+rhw, ubyte4 colour, 4 bytes of specular skipped, float2 uv).
 - Depth: d = 2^-20 + clamp(sz)(1 - 2^-21), z_out = -d*w with w = 1/rhw (perspective-correct texturing),
   `C3D_DepthMap(true, -1, 0)`; D3D's ZFUNC maps straight to PICA's.
-- Recording: `add_vertices` copies a batch into one of two alternating 2 MB linear arenas (vertices
+- Render thread (New 3DS, 2026-12-19): at present the game thread only hands the recorded frame (its
+  commands, HUD placement, map, stereo settings) to a thread on core 2 (priority 0x20, under the audio
+  threads) and goes on recording the next frame; the render thread does frame begin (vsync pacing, GPU
+  wait), the replay of both eyes and the bottom screen, frame end. One frame queued at most (`g::post`
+  waits until the previous one was taken). GPU frames carry tickets (`g::issue`, in submission order);
+  `g::done()` = newest ticket the GPU finished (set after C3D_FrameBegin). Three vertex arenas in turn,
+  each reused once the GPU is done with its ticket; retired textures freed when done >= the ticket they
+  were retired in; upload-ring slots likewise. citro3d is never used by two threads: CPU-drawn frames
+  (`present16`), flushes for `sync_to_cpu` and target changes `g::drain()` the render thread first and run
+  synchronously. Only the game thread allocates / frees linear memory. `draw_quad` vertices come from a
+  small per-frame arena of the executing thread. Old 3DS (or `MOTORACER_3DS_SYNC=1`): the same replay on
+  the game thread.
+- Caches (hardware only; the emulator has none): every CPU-written GPU input is flushed
+  (`GSPGPU_FlushDataCache`): converted textures, upload / menu textures, the frame's arena at hand-over,
+  the quad arena at frame end; the `sync_to_cpu` readback is flushed before and invalidated after its
+  display transfer. The 438afdd build flushed none of these — the prime suspect for the garbage the
+  owner saw around HUD elements and in the pause menu on a New 3DS.
+- No undefined pixels: VRAM targets cleared at start; the top targets cleared (black, depth 1) at the
+  start of every presented frame unless a flush already drew into it (the race's own depth-only clear
+  right after is skipped); textures: power-of-two padding replicates the edge texels, fully transparent
+  texels (colour key / alpha 0) take the colour of their nearest visible neighbour (alpha stays 0) so
+  bilinear filtering (the 1.5x HUD groups) never blends in the key colour. `MOTORACER_3DS_GARBAGE=1`
+  (dev) fills new textures and the targets with magenta first: in Azahar no magenta shows anywhere
+  (intro, menus, menu transitions, race, pause menu, stereo).
+- Recording: `add_vertices` copies a batch into the current 2 MB linear arena (vertices
   3/4, indices 1/4, both bump-allocated); `draw` stores state + texture + indices relative to the
   arena's vertex base (49152 vertices fit 16-bit indices), so consecutive draws with the same state and
   texture merge into one GPU draw even across vertex batches. ~92% of the remaining breaks are texture
@@ -196,7 +223,7 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
 - Textures: converted on first use / change to PICA formats (8-bit paletted -> RGBA8, 4444 -> RGBA4,
   1555 -> RGBA5551, colour-keyed 565 -> 5551 with alpha 0, 565 as is), power-of-two, Morton-tiled; the
   guest's row y is tiled row y and t = 1 - v (PICA's t = 1 is the first row in memory). Replaced
-  textures are freed two frames later (the GPU may still read them).
+  textures are freed once the GPU finished the frame they were replaced in.
 - TEV: one stage per TEXTUREMAPBLEND (MODULATE / MODULATEALPHA / DECAL / DECALALPHA / ADD / COPY);
   SRC = DST = INVSRCALPHA (the game's 50% mix) becomes SRCALPHA / INVSRCALPHA with alpha 0.5 (TEV
   constant), as on the desktop. Colour key = alpha test GREATER 0.
@@ -221,14 +248,29 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes.
 - HUD draws are drawn at screen depth in both eyes.
 
-### Stereo 3D
-- In races only, when the slider is above 0.02: both eyes are replayed from the same recording with a
-  shift in the vertex shader: clip.x += eye * (1 - min(conv / sz, 1.5)), i.e. sep/2 px at infinity, 0 at
-  sz = conv (the screen plane), negative (pop-out, capped) nearer. Defaults: 14 px separation at full
-  slider (`MOTORACER_3D_SEP`), conv 0.02 (`MOTORACER_3D_CONV`). `MOTORACER_3D_FORCE=<0..1>` fixes the
-  slider (the emulator's slider is not scriptable). Verified with SEP=80 in a screenshot of the left eye:
-  the scenery shifts by the full amount, the player's bike less, the HUD not at all. Comfort / depth
-  tuning needs real hardware.
+### Stereo 3D (reworked 2026-12-19 after the owner's first hardware run)
+- Everywhere the slider is above 0.02: races, the intro, the menus. Both eyes replay the same recording
+  with a shift in the vertex shader: clip.x += eye * (1 - min(conv / sz, 1)^gamma) + eyc, i.e. nothing
+  in front of the screen plane (sz <= conv sits on it), the full separation at infinity; gamma < 1
+  spreads the depths beyond the plane (1 would be the physical parallax, which puts everything past the
+  bike almost at infinity).
+- Measured sz (`MOTORACER_3DS_DUMP_EVERY=<n>` dumps every n-th presented frame): the player's bike
+  0.006-0.0096, track / scenery 0.01-1 (median ~0.16, 90% below 0.42), menu and intro models
+  0.014-0.09. The old screen plane (conv 0.02, pop-out up to 1.5x) put the bike at the largest pop-out:
+  the owner's "too close and flat".
+- Defaults: 20 px total separation at infinity at full slider (`MOTORACER_3D_SEP`), race screen plane
+  0.0045 just in front of the bike (`MOTORACER_3D_CONV`; the bike then sits ~2.5-6 px of disparity
+  behind the screen, scenery 15-18 px), menus / intro 0.012 (`MOTORACER_3D_CONV_MENU`), gamma 0.5
+  (`MOTORACER_3D_GAMMA`). HUD-depth draws (sz 0 / 1/65536) stay on the screen plane.
+- Flat pictures (CPU-drawn menu frames, CPU uploads in D3D frames): a constant shift putting them 25%
+  of the separation behind the screen (`MOTORACER_3D_FLAT`); the menus' D3D sprites at sz 0 stay on the
+  plane, in front of them.
+- Edges: in full-screen pictures the 3D draws are enlarged horizontally by (1 + sep / 400) about the
+  centre in stereo (overscan) so the shifted far plane still covers the screen edges (no black strip);
+  4:3 pictures shift into their black bars.
+- `MOTORACER_3D_FORCE=<0..1>` fixes the slider (the emulator's slider is not scriptable). Azahar shows one
+  eye: verified the left eye's menu picture moves ~2.5 px left and the race fills the width; comfort
+  and the depth feel need the hardware.
 
 ### Measured (Azahar, New 3DS mode; emulator timing is not hardware timing)
 - Menus ~55-58 fps; intro D3D animation 30 (its own pacing).
@@ -236,13 +278,24 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   frame (citro3d command building ~13 us per draw); `MOTORACER_PROF`: the game's own render natives
   (faces / faces2 / transform / poly setup / flush ≈ 15-18 ms) dominate. Stereo: ~22 fps at the start
   (the replay runs twice).
-- `MOTORACER_GPU_STATS=1`: every 5 s fps, draws (merged), triangles, texture conversions, present CPU,
-  citro3d CPU / GPU times, free linear memory (~28 MB of 40 MB free in races).
+- `MOTORACER_GPU_STATS=1`: every 5 s fps, draws (merged), triangles, texture conversions, replay time
+  per frame (and its vsync / GPU wait), the game thread's hand-over time (and its wait for the render
+  thread), citro3d CPU / GPU times, sync / render thread, free linear memory.
+- Owner's New 3DS (build 438afdd, before the render thread): races 48-60 fps, mostly 57-60; present CPU
+  4-6 ms, citro3d CPU 2-5 ms, GPU 5.5-11 ms per frame (mono). In stereo the GPU draws the top screen
+  twice: hence RGB565 targets / no stencil / one clear fewer; unmeasured on hardware yet.
+- Render thread, Azahar, the scripted race (same 10 s window): mono 26.1 -> 33.0 fps (game thread no
+  longer replays: hand-over 0.5 ms instead of 8 ms; the render thread's replay 8 ms runs alongside);
+  stereo 33 fps as well (replay 15 ms on core 2, still under the game thread's ~30 ms). Azahar runs the
+  cores interleaved on emulated time, so core 2's parallel work does show; the absolute numbers are not
+  hardware numbers.
 
 ### Open (graphics)
-- 60 fps in races: not reached in the emulator; needs hardware measurement, then texture atlasing /
-  fewer draws, a cheaper replay for the second eye (record the command list once), and work on the
-  render natives.
-- Stereo edge: the far scenery shifts up to sep/2 px, leaving a thin black strip at a screen edge.
+- Hardware: the render thread, the cache flushes (garbage fix), RGB565 targets and the new stereo are
+  unconfirmed on a console. If stereo races are GPU-bound there (GPU 5.5-11 ms per eye in mono): fewer
+  draws (texture atlas), and a cheaper second eye (record the GPU command list once with the eye offset
+  in a separate uniform, replay the raw commands for the right eye).
+- The render thread's replay in stereo is ~15 ms (Azahar time) of core 2's 16.7 ms frame: the command
+  list reuse above would halve it.
 - `sync_to_cpu` downloads (mixed CPU / GPU menu frames) not visually verified; old 3DS untested.
 - `MOTORACER_3DS_CULL_FLIP` (dev) flips the cull mapping if a model is seen inside out.
