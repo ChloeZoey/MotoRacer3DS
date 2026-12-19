@@ -5,6 +5,8 @@
 #   ./setup.sh [path/to/setup_moto_racer_2.1.0.11.exe]
 #   ./setup.sh --psp [path/to/setup_moto_racer_2.1.0.11.exe]    the PSP version (scripts/setup/psp.sh,
 #                                                               docs/guides/psp-build.md)
+#   ./setup.sh --3ds [path/to/setup_moto_racer_2.1.0.11.exe]    the Nintendo 3DS version (scripts/3ds/setup.sh,
+#                                                               docs/guides/3ds-build.md)
 #
 # Without an argument the installer is looked for in ~/Downloads and the current folder.
 # Re-running the script rebuilds and replaces the app (it asks first); game files, saves and
@@ -22,6 +24,7 @@ APP_DIR=${APP_DIR:-"$HOME/Applications"}
 BUILD="$HERE/build/cmake"
 
 [ "${1:-}" = --psp ] && { shift; exec bash "$HERE/scripts/setup/psp.sh" "$@"; }
+[ "${1:-}" = --3ds ] && { shift; exec bash "$HERE/scripts/3ds/setup.sh" "$@"; }
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nerror: %s\n' "$*" >&2; exit 1; }

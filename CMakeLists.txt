@@ -305,14 +305,32 @@ if(NINTENDO_3DS)
     target_link_libraries(motoracer PRIVATE n3ds_shaders_bin)
   endif()
   target_link_libraries(motoracer PRIVATE citro3d ctru m)
-  set(MOTORACER_3DS_ICON "${CMAKE_SOURCE_DIR}/packaging/3ds/icon.png" CACHE FILEPATH "48x48 home-menu icon")
-  if(EXISTS "${MOTORACER_3DS_ICON}")
-    ctr_generate_smdh(motoracer.smdh NAME "Moto Racer" DESCRIPTION "Recompiled for the Nintendo 3DS"
-                      AUTHOR "Moto Racer Recomp" ICON "${MOTORACER_3DS_ICON}")
+  # HOME Menu icon (48x48): made at build time from the player's own game icon (scripts/3ds/home_assets.py,
+  # needs Pillow in RECOMP_PYTHON), never committed. MOTORACER_3DS_ICON=<png> uses a given picture instead.
+  # Without either, devkitPro's default icon.
+  set(MOTORACER_3DS_ICON "" CACHE FILEPATH "48x48 home-menu icon (empty: made from the game's icon)")
+  get_filename_component(_n3ds_game_dir "${GAME_EXE}" DIRECTORY)
+  set(_n3ds_icon "")
+  if(MOTORACER_3DS_ICON AND EXISTS "${MOTORACER_3DS_ICON}")
+    set(_n3ds_icon "${MOTORACER_3DS_ICON}")
   else()
-    ctr_generate_smdh(motoracer.smdh NAME "Moto Racer" DESCRIPTION "Recompiled for the Nintendo 3DS"
-                      AUTHOR "Moto Racer Recomp")
+    file(GLOB _n3ds_ico "${_n3ds_game_dir}/goggame-*.ico" "${_n3ds_game_dir}/Motoracer.ico")
+    execute_process(COMMAND "${RECOMP_PYTHON}" -c "import PIL" RESULT_VARIABLE _n3ds_no_pil OUTPUT_QUIET ERROR_QUIET)
+    if(_n3ds_ico AND _n3ds_no_pil EQUAL 0)
+      set(_n3ds_icon "${CMAKE_BINARY_DIR}/n3ds-icon.png")
+      add_custom_command(OUTPUT "${_n3ds_icon}"
+        COMMAND "${RECOMP_PYTHON}" -I "${CMAKE_SOURCE_DIR}/scripts/3ds/home_assets.py" icon "${_n3ds_game_dir}" "${_n3ds_icon}"
+        DEPENDS ${_n3ds_ico} "${CMAKE_SOURCE_DIR}/scripts/3ds/home_assets.py" VERBATIM)
+    else()
+      message(STATUS "3DS: no game icon or no Pillow for ${RECOMP_PYTHON}: default HOME Menu icon")
+    endif()
   endif()
+  set(_n3ds_smdh NAME "Moto Racer" DESCRIPTION "Moto Racer (1997), recompiled for the Nintendo 3DS"
+                 AUTHOR "Moto Racer Recomp (from your GOG copy)")
+  if(_n3ds_icon)
+    list(APPEND _n3ds_smdh ICON "${_n3ds_icon}")
+  endif()
+  ctr_generate_smdh(motoracer.smdh ${_n3ds_smdh})
   ctr_create_3dsx(motoracer SMDH motoracer.smdh)
 endif()
 if(PSP)
