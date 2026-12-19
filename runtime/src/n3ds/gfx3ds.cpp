@@ -320,6 +320,13 @@ void draw_on(Screen s, bool clear_first, uint32_t rgba) {
         clear(s, C3D_CLEAR_ALL, rgba, 0xFFFFFFu);
     }
     C3D_FrameDrawOn(targets[s]);
+    // Scissor = the whole target. In stereo the overscan and the eye shift put vertices past the screen's
+    // left / right edges (the game's own geometry never leaves the screen in mono). The PICA clips
+    // against w and z only (a guard band for x / y); with the scissor off, pixels outside the target are
+    // not guaranteed to be dropped and can land in the next buffer in VRAM (this target's depth, the
+    // right eye's colour): the hardware-only "garbled edges" and "top-left corner" in 3D. Azahar clips
+    // to the framebuffer, so it never showed there.
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, targets[s]->frameBuf.width, targets[s]->frameBuf.height);
 }
 
 void hide_targets() {
