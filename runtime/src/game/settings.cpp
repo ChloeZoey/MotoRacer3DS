@@ -120,6 +120,9 @@ void load(const std::string &game_dir) {
     if (!getenv("MOTORACER_VSYNC")) s.vsync = true;
     if (!getenv("MOTORACER_RENDERER")) s.d3d = true;
     s.custom_modes = true;
+    // The original draw distance: the game's transformed-vertex pool keeps its 8000 vertices in the compact
+    // guest layout, and 2x overflowed it at a race start (Azahar: 11174, then a crash).
+    if (!getenv("MOTORACER_DRAW_DISTANCE")) s.draw_distance = 1;
 #endif
     if (s.d3d) {
         // GOG's launcher adds these when its D3D / ZBuffer options are on.

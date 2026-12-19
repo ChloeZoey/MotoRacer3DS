@@ -65,7 +65,9 @@ struct Settings {
     bool widescreen = true;
     bool custom_modes = true;
     float hud_scale = 0;   // 0 = auto
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__3DS__)
+    // PSP / 3DS: the original's: x2 costs ~35% more CPU per race frame (docs/notes/25-psp-port.md), and the
+    // compact guest layout's vertex pool holds only what the original distance needs (recomp.h)
     float draw_distance = 1;   // the original game's: x2 costs ~35% more CPU per race frame (docs/notes/25-psp-port.md)
 #else
     float draw_distance = 2;

@@ -107,7 +107,10 @@ std::vector<Row> make_rows() {
              edit().hud_scale = k;
              save("HudScale", k <= 0 ? "auto" : num(k));
          }},
-#endif
+        // 3DS: not offered either. The compact guest layout keeps the game's transformed-vertex pool (8000
+        // vertices, no limit check; recomp.h): at 2x a race's grid used 11174 and the overflow overwrote the
+        // import table after it (Azahar: "indirect call/jump to unknown guest address" via timeGetTime's
+        // slot). Draw distance 1 is set at load (settings.cpp).
         {"DRAW DISTANCE",
          [] {
              float d = settings::get().draw_distance;
@@ -118,7 +121,6 @@ std::vector<Row> make_rows() {
              edit().draw_distance = d;
              save("DrawDistance", num(d));
          }},
-#ifndef __3DS__
         {"WIDESCREEN CROP", [] { return std::string(settings::get().widescreen ? "AUTO" : "OFF"); },
          [] {
              edit().widescreen = !settings::get().widescreen;
