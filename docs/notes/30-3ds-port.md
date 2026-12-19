@@ -250,11 +250,39 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   synchronously. Only the game thread allocates / frees linear memory. `draw_quad` vertices come from a
   small per-frame arena of the executing thread. Old 3DS (or `MOTORACER_3DS_SYNC=1`): the same replay on
   the game thread.
+- Render thread default (2026-12-19, second pass): ON for New 3DS. It had been opt-in
+  (`MOTORACER_3DS_ASYNC=1`) after a GPU hang at the first frame on hardware, which came with the RGB565
+  targets (fixed by going back to RGBA8). Review of the threading found a real race: two frame slots, and
+  `render()` rewrote slot k (commands swapped / cleared / refilled, placements) as soon as the *previous*
+  `post()` had returned — which only means the frame two back was taken, not finished: its replay could
+  still be in its vsync / GPU wait or drawing, and then drew from a vector being refilled (garbage
+  draws, possibly a GPU hang). Now `g::wait_job(slot)` waits until no queued or running job uses that slot.
+  Pipeline: frame N replaying (or waiting for its vblank), N+1 queued, N+2 recorded; a game-thread spike
+  of up to a frame is absorbed by the queued frame. Latency up to one frame more than sync.
+- APT: the HOME Menu, library applets (software keyboard) and sleep suspend the program inside
+  `aptMainLoop` on the game thread, where citro3d's own APT hook waits for / clears the GPU queue
+  (suspend) and marks all its state dirty (restore) — neither safe while the render thread is inside
+  citro3d. `gfx3ds.cpp` registers its own hook after `C3D_Init`; libctru calls the newest hook first
+  (`aptHook` puts it at the head; checked in libctru.a's disassembly), so it drains the render thread on
+  suspend / sleep / exit and drops the cached uniform / 3D state on restore (`after_applet`). The hang
+  watchdog ignores time spent suspended.
+- Fallback: if the watchdog sees no frame for 10 s while the render thread is inside a job, it writes
+  `sdmc:/3ds/MotoRacer/render_thread_hang.txt` (and hang.txt as before); later starts then replay on the
+  game thread and log "render thread off: it hung in an earlier run" until the file is deleted.
+  `MOTORACER_3DS_SYNC=1` forces sync; `MOTORACER_3DS_ASYNC=1` forces the thread on (ignores the file).
 - Caches (hardware only; the emulator has none): every CPU-written GPU input is flushed
   (`GSPGPU_FlushDataCache`): converted textures, upload / menu textures, the frame's arena at hand-over,
   the quad arena at frame end; the `sync_to_cpu` readback is flushed before and invalidated after its
   display transfer. The 438afdd build flushed none of these — the prime suspect for the garbage the
   owner saw around HUD elements and in the pause menu on a New 3DS.
+- `C3D_FrameEnd(0)` also flushed the data caches over the WHOLE linear heap (40 MB) every frame: a kernel
+  cache operation on every core (it interrupts the game thread too) that empties the shared L2. Since
+  everything above is flushed where it is written, frames now end with `GX_CMDLIST_FLUSH` (only the
+  command list), and every in-frame split (`g::split()`, before memory-fill clears) flushes its list too
+  (libctru's `GX_ProcessCommandList` passes bit 1 to GSP, which flushes the list: checked in the
+  disassembly). Init keeps one whole-heap flush (after gfxInit). `MOTORACER_3DS_FULL_FLUSH=1` (dev)
+  restores the per-frame whole-heap flush for an A/B. Any new CPU write that the GPU reads must flush
+  itself now.
 - No undefined pixels: VRAM targets cleared at start; the top targets cleared (black, depth 1) at the
   start of every presented frame unless a flush already drew into it (the race's own depth-only clear
   right after is skipped); textures: power-of-two padding replicates the edge texels, fully transparent
@@ -333,9 +361,13 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   frame (citro3d command building ~13 us per draw); `MOTORACER_PROF`: the game's own render natives
   (faces / faces2 / transform / poly setup / flush ≈ 15-18 ms) dominate. Stereo: ~22 fps at the start
   (the replay runs twice).
-- `MOTORACER_GPU_STATS=1`: every 5 s fps, draws (merged), triangles, texture conversions, replay time
-  per frame (and its vsync / GPU wait), the game thread's hand-over time (and its wait for the render
-  thread), citro3d CPU / GPU times, sync / render thread, free linear memory.
+- `MOTORACER_GPU_STATS=1`: every 5 s fps, `late` (presents that came a refresh or more after the previous
+  one: a refresh showed the same picture), draws (merged), triangles, texture conversions, replay time
+  per frame (and its vsync / GPU wait, and `frame end` = time in C3D_FrameEnd), the game thread's
+  hand-over time (and its wait for the render thread), citro3d CPU (begin..end) / GPU (submission..queue
+  done) times averaged over the window with the window's maxima, sync / render thread, free linear memory.
+  With the render thread, `replay` includes its vsync wait (~16.7 ms at 60 fps); its own work is
+  replay - vsync/gpu wait.
 - Owner's New 3DS (build 438afdd, before the render thread): races 48-60 fps, mostly 57-60; present CPU
   4-6 ms, citro3d CPU 2-5 ms, GPU 5.5-11 ms per frame (mono). In stereo the GPU draws the top screen
   twice: hence RGB565 targets / no stencil / one clear fewer; unmeasured on hardware yet.
@@ -344,6 +376,20 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   stereo 33 fps as well (replay 15 ms on core 2, still under the game thread's ~30 ms). Azahar runs the
   cores interleaved on emulated time, so core 2's parallel work does show; the absolute numbers are not
   hardware numbers.
+
+- Render thread + command-list-only flush, Azahar, the scripted race (`MOTORACER_GPU_STATS=1
+  MOTORACER_PROF=1`, mono): the heavy start windows 30.8 / 32.1 fps sync -> 41.8 / 42.4 fps with the
+  render thread, "present" on the game thread 8.7 -> 1.2 ms per frame (`MOTORACER_PROF`); later windows
+  60 fps either way. Hardware (hw5 log, sync, 2026-12-19): "present" 6.3-7.2 ms of the game thread's
+  16.8 ms (replay 4.8 incl. 1.1 vsync/GPU wait, hud layout and hand-over ~1.3), draw-only frames 16.1 ms:
+  the game thread had no headroom. Expected with the render thread: ~11 ms per draw-only frame and ~12
+  per logic frame on the game thread; the render thread then needs replay CPU (B, ~3.7 ms) + GPU (G,
+  9-12 ms) <= 16.7 ms, because citro3d's single command buffer makes the next frame's commands wait for
+  the GPU to finish the previous one.
+- GPU time floor (hw5): CPU-drawn menu frames (one textured quad, clears, transfers) show 6.4-7.8 ms
+  of GPU time at ~58 fps, race frames 9-12 ms, but a few loading windows 3 ms with thousands of draws:
+  most of G looks like fixed per-frame cost (clears / display transfers / queue latency), not the race's
+  triangles. Unexplained; the next hardware log's per-window GPU average / max will tell more.
 
 ### Open (graphics)
 - Hardware: the render thread, the cache flushes (garbage fix), RGB565 targets and the new stereo are
@@ -390,6 +436,12 @@ hardware logs, instruction-count changes by Azahar.
 - Tried, not kept: LTO for the game code (`MOTORACER_LTO`): no change in Azahar, text 4.8 -> 5.9 MB
   (worse for the 16 KB I-cache). The natives' VFP loops already compile well at -O2 in ARM mode
   (ARMv6K has no Thumb-2; devkitARM's default is ARM).
+- Render thread default on New 3DS (see Graphics / Pipeline): moves the replay (~5 ms with its waits)
+  off the game thread. Next ideas, not done: submit the command lists while recording (run the GX queue
+  during the frame, so the GPU draws the top screen while the CPU builds the bottom one: B and G overlap
+  instead of adding; needs care with citro3d's onQueueFinish swap flags), fewer draws (texture atlas:
+  ~92% of draw breaks are texture changes), draw-only frames replaying the previous command list with
+  interpolated transforms (complex: the game's transform and clip run per draw).
 - Next: a hardware log of this build (the step / draw split); a `MOTORACER_PROF_FUNCS` build on
   hardware to rank the translated functions there (they are I-cache bound on hardware, unlike in
   Azahar); then `-Os` for the game code as a hardware A/B; the D3D Execute parser (~1.4 ms).
