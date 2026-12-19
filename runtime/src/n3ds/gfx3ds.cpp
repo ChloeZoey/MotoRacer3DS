@@ -121,6 +121,12 @@ void init() {
     C3D_RenderTargetSetOutput(targets[TOP_LEFT], GFX_TOP, GFX_LEFT, TRANSFER_FLAGS);
     C3D_RenderTargetSetOutput(targets[TOP_RIGHT], GFX_TOP, GFX_RIGHT, TRANSFER_FLAGS);
     C3D_RenderTargetSetOutput(targets[BOTTOM], GFX_BOTTOM, GFX_LEFT, TRANSFER_FLAGS);
+    // VRAM is not cleared on hardware (MOTORACER_3DS_GARBAGE: magenta, to see what is shown unwritten)
+    const u32 fill = getenv("MOTORACER_3DS_GARBAGE") ? 0xFF00FFFFu : 0x000000FFu;
+    C3D_FrameBegin(0);
+    for (C3D_RenderTarget *t : targets) C3D_RenderTargetClear(t, C3D_CLEAR_ALL, fill, 0xFFFFFF);
+    C3D_FrameEnd(0);
+    for (C3D_RenderTarget *t : targets) t->used = false;
 
     dvlb = DVLB_ParseFile(reinterpret_cast<u32 *>(const_cast<uint8_t *>(n3ds_shaders_shbin)), n3ds_shaders_shbin_size);
     shaderProgramInit(&program);

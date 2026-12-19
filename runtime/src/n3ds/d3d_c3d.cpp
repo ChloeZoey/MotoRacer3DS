@@ -80,9 +80,70 @@ uint32_t pot(uint32_t v) {
     return p;
 }
 
+// MOTORACER_3DS_GARBAGE (dev): fill new textures / targets with magenta before use, as uninitialised
+// memory on hardware would be (the emulator zeroes it): any magenta on screen is a texel or pixel that
+// is shown without being written.
+bool garbage_fill() {
+    static const bool on = getenv("MOTORACER_3DS_GARBAGE") != nullptr;
+    return on;
+}
+
+// Texel helpers per format: the alpha bits and the colour bits.
+template <typename T> struct Fmt { T amask, cmask; };
+
+// Fills the padding of a power-of-two texture (x >= w, y >= h) with the edge texels, and gives fully
+// transparent texels (colour-keyed or alpha 0) the colour of their nearest visible neighbour in the row
+// (else the column), alpha kept 0: bilinear filtering at a sprite's edge then blends towards its own
+// colour instead of the key colour / garbage (a fringe the alpha test lets through).
+template <typename T>
+void finish_texels(T *px, uint32_t w, uint32_t h, uint32_t tw, uint32_t th, Fmt<T> f) {
+    if (f.amask) {
+        std::vector<uint8_t> vis(static_cast<size_t>(w) * h);
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) vis[y * w + x] = (px[y * tw + x] & f.amask) != 0;
+        std::vector<uint8_t> got(vis);
+        for (uint32_t y = 0; y < h; y++) {   // rows: carry the last visible colour right, then left
+            T *row = px + y * tw;
+            const uint8_t *v = &vis[y * w];
+            int last = -1;
+            std::vector<int> left(w, -1);
+            for (uint32_t x = 0; x < w; x++) { if (v[x]) last = static_cast<int>(x); left[x] = last; }
+            int next = -1;
+            for (int x = static_cast<int>(w) - 1; x >= 0; x--) {
+                if (v[x]) { next = x; continue; }
+                const int l = left[x];
+                const int src = l < 0 ? next : next < 0 ? l : (x - l <= next - x ? l : next);
+                if (src >= 0) {
+                    row[x] = static_cast<T>((row[x] & f.amask) | (row[src] & f.cmask));
+                    got[y * w + x] = 1;
+                }
+            }
+        }
+        for (uint32_t x = 0; x < w; x++) {   // rows with nothing visible: from the nearest row that got a colour
+            int last = -1;
+            for (uint32_t y = 0; y < h; y++) {
+                if (got[y * w + x]) { last = static_cast<int>(y); continue; }
+                if (last >= 0) px[y * tw + x] = static_cast<T>((px[y * tw + x] & f.amask) | (px[last * tw + x] & f.cmask));
+            }
+        }
+    }
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = w; x < tw; x++) px[y * tw + x] = px[y * tw + w - 1];
+    for (uint32_t y = h; y < th; y++) memcpy(px + y * tw, px + (h - 1) * tw, sizeof(T) * tw);
+}
+
+template <typename T>
+void tile_into(const T *px, uint32_t tw, uint32_t th, T *out) {
+    for (uint32_t y = 0; y < th; y++) {
+        const uint32_t rb = (y >> 3) * (tw >> 3) * 64 + g::morton_y[y & 7];
+        const T *row = px + y * tw;
+        for (uint32_t x = 0; x < tw; x++) out[rb + g::morton_x[x]] = row[x];
+    }
+}
+
 // Converts the surface into a new tiled PICA texture: guest row y at tiled row y from the start of
 // memory, which the PICA samples at t = 1 - (y + 0.5) / th (its t = 1 is the first row in memory), so
-// draws use t = 1 - v * h / th (set_texm).
+// draws use t = 1 - v * h / th (set_texm). Every texel is written (hardware does not zero memory).
 TexData *convert(Surface *s) {
     const uint32_t tw = pot(s->w), th = pot(s->h);
     if (tw > 1024 || th > 1024) return nullptr;
@@ -106,7 +167,10 @@ TexData *convert(Surface *s) {
     d->keyed = keyed;
     d->alpha = s->bpp == 8 ? keyed : (is4444 || keyed || (is1555 && s->amask));
     g::stats.tex_converts++;
-    if (s->w < tw || s->h < th) memset(d->tex.data, 0, d->tex.size);
+    if (garbage_fill()) {
+        auto *o = static_cast<uint16_t *>(d->tex.data);
+        for (size_t i = 0; i < d->tex.size / 2; i++) o[i] = 0xF81F;
+    }
     if (s->bpp == 8) {
         uint32_t pal[256];
         for (int i = 0; i < 256; i++) {
@@ -116,20 +180,24 @@ TexData *convert(Surface *s) {
         }
         if (keyed)
             for (uint32_t i = s->ckey_lo; i <= s->ckey_hi && i < 256; i++) pal[i] &= 0xFFFFFF00u;
-        auto *out = static_cast<uint32_t *>(d->tex.data);
+        static std::vector<uint32_t> px;
+        px.resize(static_cast<size_t>(tw) * th);
         for (uint32_t y = 0; y < s->h; y++) {
             const uint8_t *row = M + s->mem + y * s->pitch;
-            const uint32_t rb = (y >> 3) * (tw >> 3) * 64 + g::morton_y[y & 7];
-            for (uint32_t x = 0; x < s->w; x++) out[rb + g::morton_x[x]] = pal[row[x]];
+            uint32_t *o = &px[static_cast<size_t>(y) * tw];
+            for (uint32_t x = 0; x < s->w; x++) o[x] = pal[row[x]];
         }
+        finish_texels<uint32_t>(px.data(), s->w, s->h, tw, th, {keyed ? 0xFFu : 0u, 0xFFFFFF00u});
+        tile_into<uint32_t>(px.data(), tw, th, static_cast<uint32_t *>(d->tex.data));
         GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
         return d;
     }
-    auto *out = static_cast<uint16_t *>(d->tex.data);
+    static std::vector<uint16_t> px;
+    px.resize(static_cast<size_t>(tw) * th);
     const uint16_t klo = static_cast<uint16_t>(s->ckey_lo), khi = static_cast<uint16_t>(s->ckey_hi);
     for (uint32_t y = 0; y < s->h; y++) {
         const uint8_t *row = M + s->mem + y * s->pitch;
-        const uint32_t rb = (y >> 3) * (tw >> 3) * 64 + g::morton_y[y & 7];
+        uint16_t *out = &px[static_cast<size_t>(y) * tw];
         for (uint32_t x = 0; x < s->w; x++) {
             uint16_t p;
             memcpy(&p, row + 2 * x, 2);
@@ -145,9 +213,14 @@ TexData *convert(Surface *s) {
             } else {
                 o = p;                                                               // 565 = 565
             }
-            out[rb + g::morton_x[x]] = o;
+            out[x] = o;
         }
     }
+    const Fmt<uint16_t> f = is4444 ? Fmt<uint16_t>{0x000F, 0xFFF0}
+                          : fmt == GPU_RGBA5551 ? Fmt<uint16_t>{static_cast<uint16_t>(d->alpha ? 1 : 0), 0xFFFE}
+                                                : Fmt<uint16_t>{0, 0xFFFF};
+    finish_texels<uint16_t>(px.data(), s->w, s->h, tw, th, f);
+    tile_into<uint16_t>(px.data(), tw, th, static_cast<uint16_t *>(d->tex.data));
     GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
     return d;
 }
@@ -221,6 +294,7 @@ struct Frame {
     float scale = 1.f, off_x = 0.f, off_y = 0.f;
     uint32_t s_w = 0, s_h = 0;
     bool present = false, race = false, stereo = false;
+    bool clear_first = false;   // clear the top targets first (nothing rendered into them since the last present)
     float sep = 0.f;
     uint32_t ticket = 0;
 };
@@ -247,6 +321,8 @@ void make_upload_textures() {
     upload_ready = true;
     for (C3D_Tex &t : upload_tex) {
         C3D_TexInit(&t, 512, 256, GPU_RGB565);
+        memset(t.data, 0, t.size);   // the part outside the picture is never sampled, but keep it defined
+        GSPGPU_FlushDataCache(t.data, t.size);
         C3D_TexSetFilter(&t, GPU_NEAREST, GPU_NEAREST);
         C3D_TexSetWrap(&t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     }
@@ -735,11 +811,13 @@ void replay_frame(Frame &f) {
         g::rstats.frames++;
         g::set_stereo(f.stereo);
     }
-    g::draw_on(g::TOP_LEFT, false);
+    // every pixel shown is written each frame (VRAM is not cleared on hardware; the stereo shift and
+    // the 4:3 pictures leave parts of the target undrawn by the game)
+    g::draw_on(g::TOP_LEFT, f.clear_first, 0x000000FF);
     replay(f, g::TOP_LEFT, Pass::Top, f.stereo ? -0.5f * f.sep : 0.f);
     if (f.present) bars(f, g::TOP_LEFT);
     if (f.stereo) {
-        g::draw_on(g::TOP_RIGHT, false);
+        g::draw_on(g::TOP_RIGHT, true, 0x000000FF);
         replay(f, g::TOP_RIGHT, Pass::Top, 0.5f * f.sep);
         bars(f, g::TOP_RIGHT);
     }
@@ -754,6 +832,8 @@ void replay_frame(Frame &f) {
     f.cmds.clear();
     g::rstats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
 }
+
+bool flushed_since_present = false;   // the top-left target holds drawing of the frame being recorded
 
 void replay_job(void *arg) { replay_frame(*static_cast<Frame *>(arg)); }
 
@@ -782,6 +862,8 @@ void render(bool present, bool race) {
     f->place = elem_place;
     f->scale = scale; f->off_x = off_x; f->off_y = off_y; f->s_w = s_w; f->s_h = s_h;
     f->present = present;
+    f->clear_first = present && !flushed_since_present;
+    flushed_since_present = !present;
     f->race = race;
     f->stereo = present && race && sl > 0.02f;
     f->sep = stereo_sep() * sl;
@@ -806,12 +888,16 @@ uint16_t *readback = nullptr;
 void download_target() {
     render(false, false);
     if (!readback) readback = static_cast<uint16_t *>(linearAlloc(g::TOP_W * g::TOP_H * 2));
+    // no dirty CPU cache line of the buffer may be written back over the transfer, and the CPU must not
+    // read stale lines after it (hardware; the emulator has no caches)
+    GSPGPU_FlushDataCache(readback, g::TOP_W * g::TOP_H * 2);
     C3D_FrameBuf &fb = g::target(g::TOP_LEFT)->frameBuf;
     C3D_SyncDisplayTransfer(static_cast<u32 *>(fb.colorBuf), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
                             reinterpret_cast<u32 *>(readback), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    GSPGPU_InvalidateDataCache(readback, g::TOP_W * g::TOP_H * 2);
     // everything submitted so far is done: arena and retired textures are free
     g::all_done();
     g::arena_reset_current();
