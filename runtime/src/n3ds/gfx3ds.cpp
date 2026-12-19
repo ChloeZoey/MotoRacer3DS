@@ -388,10 +388,16 @@ void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres,
     // runs right to left (left = +1) — the layout Mtx_OrthoTilt produces.
     const float W = s == BOTTOM ? static_cast<float>(BOT_W) : static_cast<float>(TOP_W);
     const float H = static_cast<float>(TOP_H);
-    const float c = d3d_centres ? 0.5f : 0.f;   // Direct3D 5 pixel centres are at integer coordinates
-    const float mx[3] = {0.f, -2.f * scale / H, 1.f - 2.f * (oy + c * scale) / H};
+    // Direct3D 5 pixel centres are at integer coordinates: game (gx, gy) -> screen o + (g + 0.5) * scale,
+    // less 1/16 pixel so that at 1:1 no edge of the game's integer-cornered quads falls exactly on a pixel
+    // centre. Which pixels such an edge keeps then no longer depends on the rasteriser's fill rule (the
+    // rotated framebuffers turn the game's bottom / right edges into the GPU's left / top ones, which a
+    // top-left rule includes): a quad [x0, x1) covers pixels x0 .. x1 - 1 as in Direct3D, and a HUD
+    // glyph never samples the atlas row / column past its own (the dotted lines under the HUD text).
+    const float c = d3d_centres ? 0.5f * scale - 0.0625f : 0.f;
+    const float mx[3] = {0.f, -2.f * scale / H, 1.f - 2.f * (oy + c) / H};
     // kx: horizontal enlargement about the screen's centre (stereo overscan): X' = W/2 + (X - W/2) * kx
-    const float my[3] = {-2.f * scale * kx / W, 0.f, kx * (1.f - 2.f * (ox + c * scale) / W)};
+    const float my[3] = {-2.f * scale * kx / W, 0.f, kx * (1.f - 2.f * (ox + c) / W)};
     set_map(mx, my);
 }
 
