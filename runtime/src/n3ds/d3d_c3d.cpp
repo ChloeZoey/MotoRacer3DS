@@ -771,11 +771,19 @@ void hud_layout() {
     // not jump as elements come and go (the best lap appears after a lap, messages blink).
     static Box sticky[6];
     static bool sticky_used[6];
-    static std::vector<const TexData *> sticky_tex[6];   // the textures each group's sprites used this race
+    static std::vector<const TexData *> gauge_tex;   // the textures the gauges' sprites used this race
     if (race_reset || g::cpu_frame_presented) {
         race_reset = g::cpu_frame_presented = false;
-        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false, sticky_tex[k].clear();
+        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false;
+        gauge_tex.clear();
     }   // index: column (0 left, 1 right) * 3 + row (0 top, 1 middle, 2 bottom)
+    // An element merged with a message passing it (boxes touching within half a text height) is too big or
+    // central and stays on the top screen whole for those frames (the gauges at the GAME OVER logo; the
+    // speedometer flash in the game's windowed mode). Only the gauges (group 5) are kept: their draws
+    // inside the gauges' box from earlier frames of this race, with a texture the gauges drew (or a
+    // needle). A rule for every group (dfefdff) also pulled the pause menu's text, in the same font as the
+    // corner texts, into groups 0 / 3: the menu split between the screens (owner, hardware).
+    constexpr int GAUGES = 5;
     std::vector<int> group_of(n, -1);
     for (size_t i = 0; i < n; i++) {
         if (!member[i]) continue;
@@ -787,22 +795,14 @@ void hud_layout() {
         if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
             gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
         if (gi < 0) {
-            // An element that stays on top only because a message came near it and the two merged (the
-            // owner's speedometer "flashing between the top and bottom screen" at the start while other
-            // text showed): its draws inside the box of a group already placed this race, with a texture
-            // that group drew (or a model: a needle), stay in their group.
-            for (int k = 0; k < 6 && gi < 0; k++) {
-                if (!sticky_used[k]) continue;
-                const Box &sb = sticky[k];
-                if (c.x0 < sb.x0 - 1 || c.x1 > sb.x1 + 1 || c.y0 < sb.y0 - 1 || c.y1 > sb.y1 + 1) continue;
-                const auto &tl = sticky_tex[k];
-                if (!c.screen || std::find(tl.begin(), tl.end(), c.tex) != tl.end()) gi = k;
-            }
-            if (gi < 0) continue;
+            const Box &sb = sticky[GAUGES];
+            if (!sticky_used[GAUGES] || c.x0 < sb.x0 - 1 || c.x1 > sb.x1 + 1 || c.y0 < sb.y0 - 1 || c.y1 > sb.y1 + 1) continue;
+            if (c.screen && std::find(gauge_tex.begin(), gauge_tex.end(), c.tex) == gauge_tex.end()) continue;
+            gi = GAUGES;
             static uint32_t kept = 0;
-            if (kept++ < 8) log("3ds hud: a draw of group %d kept there (its element merged with a message)\n", gi);
-        } else if (c.screen && std::find(sticky_tex[gi].begin(), sticky_tex[gi].end(), c.tex) == sticky_tex[gi].end()) {
-            sticky_tex[gi].push_back(c.tex);
+            if (kept++ < 8) log("3ds hud: a gauge draw kept on the bottom screen (its element merged with a message)\n");
+        } else if (gi == GAUGES && c.screen && std::find(gauge_tex.begin(), gauge_tex.end(), c.tex) == gauge_tex.end()) {
+            gauge_tex.push_back(c.tex);
         }
         Group &gr = groups[gi];
         gr.used = true;
@@ -1333,5 +1333,9 @@ bool present_blt(Surface *src, Surface *, int32_t, int32_t, uint32_t, uint32_t) 
     host::count_frame();
     return true;
 }
+
+// The game set up a new race (game_hooks.cpp, 0x410120): its HUD layout starts over (also after a restart
+// that shows no menu frame in between).
+void new_race() { race_reset = true; }
 
 }  // namespace dx::gpu

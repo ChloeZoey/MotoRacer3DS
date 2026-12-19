@@ -122,6 +122,11 @@ GAME_HOOKS = {
     # Race HUD, speedometer (0x484810): runs every race frame just before the "ShowCounter" test;
     # the runtime knows a race is on (gamepad Back cycles the speedometer like F7).
     0x484833: "game_hook_counter",
+    # Race setup (0x410120, its clear of the race-end flag 0x504ea0): the game's race end hides the
+    # speedometer (0x412a3a, ShowCounter saved at 0x4dbe38) until its restore 0x411010; a race left
+    # before that restore kept it hidden in every later race (game_hooks.cpp)
+    0x410258: "game_hook_race_setup",
+    0x412A3A: "game_hook_counter_race_end",   # (the hide, logged)
     # Player bike lean (0x469c60): [esp+0x10] is the frame-time divisor of the lean (smoothed frame
     # time, at least 20 ms with keyboard steering); the runtime keeps its 30 fps value (frame_rate.cpp).
     0x46AC41: "game_hook_lean",

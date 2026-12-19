@@ -478,6 +478,32 @@ extern "C" void game_hook_counter(void) {
     else log("speedometer: hidden (F7 / gamepad Back shows it)\n");
 }
 
+// Race setup (0x410120, before its write of 0 to the race-end flag 0x504ea0). At a race's end the game
+// hides the speedometer for its end sequence: 0x412a3a saves ShowCounter at 0x4dbe38, writes 0 and sets
+// the flag; 0x411010 puts the saved value back. Leaving the race before that restore (quitting from
+// the end sequence or the replay prompt) left ShowCounter 0: no speedometer in any later race, and the
+// option saved so at exit (owner, 3DS: "on the second and subsequent races the speedometer did not show
+// at all"; their log: "speedometer: hidden" at the first race's end, never shown again). Here the saved
+// value comes back whenever the flag is still set.
+#ifdef __3DS__
+namespace dx::gpu { void new_race(); }
+#endif
+constexpr uint32_t RACE_END_HIDE = 0x504ea0, COUNTER_SAVED = 0x4dbe38;
+extern "C" void game_hook_counter_race_end(void) {
+    log("speedometer: hidden by the game for its race-end sequence (ShowCounter %u saved)\n", RD32(SHOW_COUNTER));
+}
+extern "C" void game_hook_race_setup(void) {
+    if (RD32(RACE_END_HIDE) && !RD32(SHOW_COUNTER) && RD32(COUNTER_SAVED)) {
+        WR32(SHOW_COUNTER, RD32(COUNTER_SAVED));
+        log("speedometer: shown again (the last race was left during its end sequence)\n");
+    }
+    static uint32_t n = 0;
+    log("race setup %u (0x410120)\n", ++n);
+#ifdef __3DS__
+    dx::gpu::new_race();   // the bottom-screen HUD layout starts over
+#endif
+}
+
 // Player bike lean (0x469c60, path at 0x46ac1b; replays take another path): [esp+0x10] = the divisor
 // of the lean (smoothed frame time 0x4dc150, at least 20 ms with keyboard steering). Made frame-rate
 // independent in frame_rate.cpp (lean_divisor, with the grip fix it depends on).

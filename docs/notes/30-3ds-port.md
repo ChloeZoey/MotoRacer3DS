@@ -416,7 +416,13 @@ Owner: hide graphical options the user should not touch on this hardware. Remove
   fixed y). Kept: difficulty, controller (+ config), detail levels, opponents, voices / sounds / music,
   wave output, volumes, sessions refresh rate, the Recomp / Data disk / Accept buttons.
 - Recomp page: FRAME RATE, VSYNC (the 3DS's own pacing), SCALING FILTER, HUD SCALE, WIDESCREEN CROP
-  (the desktop renderer's only). Kept: DRAW DISTANCE, GAMEPAD IN MENUS, SMOOTH BIKE PITCH, ALL TRACKS.
+  (the desktop renderer's only), and DRAW DISTANCE (2026-12-19, second pass): the compact guest layout
+  keeps the game's transformed-vertex pool at its original 8000 vertices (0x6d20d8, no limit check,
+  `recomp.h`), and 2x overflowed it at a race start (Azahar: `vertex pool: 11174 of 8000`, then `FATAL:
+  indirect call/jump to unknown guest address` through the overwritten timeGetTime import slot 0x70da04,
+  twice in four runs). The packaged ini already said 1; the setting is now forced to 1 at load
+  (`MOTORACER_DRAW_DISTANCE` still overrides). A longer distance would need the pool moved out of the
+  image (as on the desktop). Kept: GAMEPAD IN MENUS, SMOOTH BIKE PITCH, ALL TRACKS.
 - Forced at load whatever a copied or edited file says: motoracer.ini frame rate -2, vsync on, Direct3D
   on, the runtime's display modes on (`settings.cpp`; `MOTORACER_FRAMERATE` / `_VSYNC` / `_RENDERER`
   still override for tests); the game's D3D on and FullScreen on (0x42b15a), 16/9 MODE on (per frame,
@@ -445,10 +451,22 @@ Owner: hide graphical options the user should not touch on this hardware. Remove
   middle-left holds the track map (below). The big dial's right side is cut at the band's
   edge by the game itself (400-wide mode), as before.
   Elements are formed from boxes that touch within half a text height, so a message passing a corner
-  element merges with it; the merged element is then too big or central and stayed on the top screen
-  whole (the speedometer flashing at the start, in the windowed mode above). Now draws of such an
-  element that lie inside a group's box from earlier frames of the race, with a texture that group drew
-  (or a model: a needle), stay in their group (`3ds hud: a draw of group N kept there`, first 8 logged).
+  element merges with it; the merged element is then too big or central and stays on the top screen
+  whole (the speedometer flashing at the start in the windowed mode above; the gauges at the GAME OVER
+  logo). Only the gauges are kept: draws of such an element inside the gauges' box from earlier frames
+  of the race, with a texture the gauges drew (or a needle), stay on the bottom screen (`3ds hud: a
+  gauge draw kept on the bottom screen`, first 8 logged). The first version (ee4ab59) did this for
+  every group, and the pause menu's text (the corner texts' font) was pulled into the top-left /
+  top-right groups: the owner's pause menu "cut in half between the top and bottom screens".
+  The layout (group boxes, the gauges' textures) starts over at every menu frame and at the game's race
+  setup (0x410120, `dx::gpu::new_race`).
+- Speedometer missing in later races (owner, ee4ab59): the game hides it for its race-end sequence
+  (0x412a3a: ShowCounter saved at 0x4dbe38, set 0, flag 0x504ea0) and puts it back in 0x411010; the
+  race setup 0x410120 clears the flag without restoring, so leaving a race before the restore kept
+  ShowCounter 0 (saved to CONFIG.BPT at exit too). The owner's log: `speedometer: hidden` at the first
+  race's end, no speedometer line after. `game_hook_race_setup` (0x410258) restores the saved value
+  when the flag is still set (`speedometer: shown again ...`); the hide is logged
+  (`speedometer: hidden by the game for its race-end sequence`). All platforms.
   `MOTORACER_3DS_DUMP=<race frame>` logs a frame's commands with their boxes (`MOTORACER_3DS_DUMP_VERTS=2`:
   the HUD draws' vertices only).
 - Exact screenshots (dev): `MOTORACER_3DS_SHOT=<ms ...>` (since start) and `MOTORACER_3DS_SHOT_RACE=<race
