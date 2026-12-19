@@ -321,6 +321,7 @@ struct Cmd {
     bool hud = false;        // all vertices at the HUD depths (sz 0 or 1/65536)
     bool screen = false;     // and rhw = 1 (a 2D sprite, not a projected model)
     bool bottom = false;     // drawn on the bottom screen (race HUD corner element)
+    bool page = false;       // menus: a whole page as a 3D mesh (a page transition's shards), not a model
     int elem = -1;           // HUD element
     State st{};
     TexData *tex = nullptr;
@@ -346,14 +347,6 @@ bool frame_used = false;                      // GPU drawing since the last pres
 uint32_t pending_flags = 0, pending_argb = 0;
 float pending_depth = 1.f;
 bool cpu_dirty = false;                       // the guest back buffer is newer than the GPU picture
-// Menu frames that put 3D models over a CPU-drawn picture (the bike select page: the rider over the
-// page's backdrop, text and buttons): the picture had been at 25% of the separation behind the screen and
-// the rider (sz ~0.022-0.024, conv 0.012, gamma 0.5) at ~28%, i.e. no depth between them (owner: "the
-// biker looks flat against the background"). Such frames now put the models' nearest point on the
-// screen plane, spread the model's own depth (gamma MOTORACER_3D_MENU_MODEL_GAMMA, default 3) and the
-// picture deeper (MOTORACER_3D_MENU_BG, default 0.4 of the separation); pictures alone stay at 0.25.
-bool frame_upload = false;                    // this frame has a CPU-drawn picture
-float frame_model_sz = 1e9f;                  // the nearest depth of its 3D draws after the picture
 
 // Upload textures: the guest picture scaled to its screen size (512x256 RGB565), a ring; a slot is
 // reused once the GPU is done with the frame that used it.
@@ -377,6 +370,11 @@ struct Frame {
     bool clear_first = false;   // clear the top targets first (nothing rendered into them since the last present)
     float sep = 0.f;          // stereo: total separation at infinity (pixels, slider applied)
     float conv = 0.f, gamma = 1.f, kx = 1.f, flat = 0.f;   // screen plane sz, depth curve, overscan, flat picture depth
+    float rmin = 0.f;         // floor of conv / sz (menus: no 3D draw deeper than the pictures; 0: none)
+    float conv_page = 0.f;    // menus: the screen plane sz for page meshes (Cmd::page)
+    float card = 0.f;         // menus: the depth of the page's buttons / cards in the pictures
+    g::Card cards[g::MAX_CARDS];
+    int ncards = 0;
     uint32_t ticket = 0;
     std::vector<VramUpload> uploads;   // textures to copy into VRAM before the draws
     n3ds_map::Snap map;       // race: the track map behind the bottom-screen HUD (race_map.cpp)
@@ -417,8 +415,6 @@ void record_upload() {
     c.up = t;
     cmds.push_back(c);
     cpu_dirty = false;
-    frame_upload = true;
-    frame_model_sz = 1e9f;   // only models drawn over the picture count
 }
 
 void clear_guest() {
@@ -624,6 +620,7 @@ void bind_vertices(Replay &r, TLVertex *v) {
 }
 
 bool race_reset = true;   // a menu frame was presented: the next race starts a new HUD layout
+bool last_present_race = false;   // the last presented frame was a race frame
 
 std::vector<Place> elem_place;
 
@@ -659,8 +656,8 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
             if (!top) continue;
             g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
             // a CPU-drawn picture: flat, a little behind the screen in stereo
-            g::draw_quad(off_x, off_y, off_x + s_w, off_y + s_h, ~0u, ~0u, ~0u, ~0u, c.up, 0.f, 1.f, s_w / 512.f, 1.f - s_h / 256.f,
-                         -2.f * eye_px * f.flat / W);
+            g::draw_picture(off_x, off_y, static_cast<float>(s_w), static_cast<float>(s_h), c.up, -2.f * eye_px * f.flat / W, scale,
+                            f.cards, f.ncards, -2.f * eye_px * f.card / W);
             r = Replay{};
             cur_elem = -2;
             continue;
@@ -676,7 +673,7 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
                 cur_elem = want;
             }
             if (!deep) g::set_eye(0, 0, 0, 0);
-            else g::set_eye(0.f, -2.f * eye_px / W, f.conv, f.gamma);
+            else g::set_eye(0.f, -2.f * eye_px / W, c.page ? f.conv_page : f.conv, f.gamma), g::set_eye_const(0.f, f.rmin);
         } else if (c.elem != cur_elem) {
             const Place &p = elem_place[static_cast<size_t>(c.elem)];
             g::set_screen_map(scr, p.s, p.tx, p.ty);
@@ -907,7 +904,8 @@ void dump_cmds(bool race) {
     const bool by_race = race && want >= 0 && race_frames == static_cast<uint32_t>(want);
     const bool by_every = every > 0 && all_frames % static_cast<uint32_t>(every) == 0;
     if (!by_race && !by_every) return;
-    log("3ds dump: %s frame %u (presented %u), %zu commands\n", race ? "race" : "menu", race_frames, all_frames, cmds.size());
+    log("3ds dump: %s frame %u (presented %u) at %llu ms, page %d, %zu commands\n", race ? "race" : "menu", race_frames, all_frames,
+        (unsigned long long)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000)), game::menu_page(), cmds.size());
     for (size_t i = 0; i < cmds.size(); i++) {
         const Cmd &c = cmds[i];
         if (c.kind != Cmd::Draw) { log("  %3zu %s flags %u argb %08x depth %g\n", i, c.kind == Cmd::Clear ? "CLEAR" : "UPLOAD", c.flags, c.argb, c.depth); continue; }
@@ -1004,6 +1002,7 @@ void render(bool present, bool race) {
     if (present) {
         dump_cmds(race);
         all_frames++;
+        last_present_race = race;
     }
     if (race) {
         race_frames++;
@@ -1045,17 +1044,30 @@ void render(bool present, bool race) {
     f->race = race;
     f->stereo = present && sl > 0.02f;
     f->sep = g::stereo_sep() * sl;
+    // Outside races one fixed scheme for every frame (gfx3ds.cpp, stereo_menu_*): the pictures at the
+    // backdrop depth, the page's buttons / cards in front of them, 3D models (the bike page's rider, the
+    // shards of a page transition) by a fixed curve, never behind the pictures. Before the first CPU-drawn
+    // menu frame (the intro's 3D scenes) the models keep the scene curve.
     f->conv = g::stereo_conv(race);
     f->gamma = g::stereo_gamma();
     f->flat = g::stereo_flat_depth();
-    if (!race && frame_upload && frame_model_sz < 1.f) {   // 3D models over a CPU picture (above)
-        f->conv = frame_model_sz;
-        f->gamma = g::stereo_menu_model_gamma();
-        f->flat = g::stereo_menu_bg();
-    }
-    if (present) {
-        frame_upload = false;
-        frame_model_sz = 1e9f;
+    f->rmin = 0.f;
+    f->conv_page = f->conv;
+    f->card = f->flat;
+    f->ncards = 0;
+    if (!race) {
+        f->flat = f->card = g::stereo_menu_bg();
+        if (g::menus_seen) {
+            f->conv_page = g::stereo_menu_conv();
+            f->conv = g::stereo_menu_model_conv(game::menu_page());
+            f->gamma = g::stereo_menu_model_gamma();
+            f->rmin = g::stereo_menu_floor();
+            if (present) {
+                bool shatter = false;   // a page transition: the new page's picture shows under the old one's shards
+                for (const Cmd &c : f->cmds) shatter |= c.kind == Cmd::Draw && c.page;
+                f->ncards = g::menu_cards(f->cards, g::MAX_CARDS, &f->card, shatter);
+            }
+        }
     }
     // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
@@ -1264,25 +1276,28 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
             y0 = std::min(y0, v.sy); y1 = std::max(y1, v.sy);
         }
     }
-    if (!hud && frame_upload) {
-        float m = frame_model_sz;
-        for (uint32_t t = 0; t < 3 * ntri; t++) {
-            uint32_t i = base + indices[t];
-            if (indices[t] >= nverts || i >= lim) continue;
-            if (batch[i].sz > 0.f && batch[i].sz < m) m = batch[i].sz;
-        }
-        frame_model_sz = m;
-    }
     c.hud = hud;
     c.screen = hud && screen;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
     if (c.screen && c.tex && !s.mag) snap_sprite_texels(c);
+    // menus (the last presented frame was not a race's): a draw spanning most of the picture is a page as
+    // a 3D mesh (the page transitions shatter the old page towards the viewer); its depth curve has the
+    // page at rest on the backdrop's depth, whatever the models of that page use (gfx3ds.cpp)
+    if (!hud && !last_present_race && ntri >= 8) {
+        float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
+        for (uint32_t t = 0; t < 3 * ntri; t++) {
+            const TLVertex &v = vb[idx[t]];
+            a0 = std::min(a0, v.sx); a1 = std::max(a1, v.sx);
+            b0 = std::min(b0, v.sy); b1 = std::max(b1, v.sy);
+        }
+        c.page = a1 - a0 >= 0.75f * static_cast<float>(g_w) && b1 - b0 >= 0.75f * static_cast<float>(g_h);
+    }
     if (!hud && !cmds.empty()) {
         // the same state, texture and vertices right after the previous draw: one GPU draw (the game
         // issues many small ones; citro3d's per-draw cost is what limits the frame rate)
         Cmd &p = cmds.back();
         if (p.kind == Cmd::Draw && !p.hud && p.verts == c.verts && p.tex == c.tex && p.idx + p.count == c.idx &&
-            p.st == c.st) {
+            p.st == c.st && p.page == c.page) {
             p.count += c.count;
             g::stats.merged++;
             return;
@@ -1367,3 +1382,71 @@ bool present_blt(Surface *src, Surface *, int32_t, int32_t, uint32_t, uint32_t) 
 void new_race() { race_reset = true; }
 
 }  // namespace dx::gpu
+
+// The menu page's sprite buttons / cards for the stereo card depth (gfx3ds.h). The game's item list (as
+// game/menu_nav.cpp reads it): menu object [0x4dc0c4], count at +0x40, 0x58-byte items from +0x44; a
+// sprite button (type +0x58 == 2, sprite +0x64) sits at its x, y (+0x78, +0x7c; -1: the sprite's own,
+// sprite +0 / +4, which the page moves as the buttons slide in) with the sprite's size (+8 / +0xc). Only
+// boxes of a sane size. The list is rebuilt by the next page's set-up (0x40bd40 empties it) as soon as a
+// button is pressed, while the old page's picture stays a few frames before the transition shatters it
+// over the new page: the old boxes are kept for those frames and eased back to the backdrop's depth
+// (150 ms), the new page's eased forward (300 ms) from the transition's first frame, so no card snaps
+// between depths (the transition's shards carry the old page flat at the backdrop's depth).
+namespace n3ds_gfx {
+namespace {
+int read_cards(Card *out, int max) {
+    const uint32_t menu = RD32(0x4dc0c4);
+    auto ok = [](uint32_t a, uint32_t n) { return a >= rt::GUEST_LO && static_cast<uint64_t>(a) + n <= rt::GUEST_HI; };
+    if (!menu || !ok(menu, 0x44 + 32 * 0x58)) return 0;
+    const uint32_t count = RD32(menu + 0x40);
+    if (count > 32) return 0;
+    int n = 0;
+    for (uint32_t i = 0; i < count && n < max; i++) {
+        const uint32_t b = menu + i * 0x58;
+        if (RD32(b + 0x58) != 2) continue;
+        const uint32_t sp = RD32(b + 0x64);
+        if (!sp || !ok(sp, 16)) continue;
+        int32_t x = static_cast<int32_t>(RD32(b + 0x78)), y = static_cast<int32_t>(RD32(b + 0x7c));
+        if (x == -1 || y == -1) x = static_cast<int32_t>(RD32(sp)), y = static_cast<int32_t>(RD32(sp + 4));
+        const int32_t w = static_cast<int32_t>(RD32(sp + 8)), h = static_cast<int32_t>(RD32(sp + 0xc));
+        if (w < 8 || h < 8 || w > 400 || h > 360 || x < -w || y < -h || x > 640 || y > 480) continue;
+        out[n++] = Card{static_cast<float>(x), static_cast<float>(y), static_cast<float>(x + w), static_cast<float>(y + h)};
+    }
+    return n;
+}
+}  // namespace
+
+int menu_cards(Card *out, int max, float *depth, bool new_page_shown) {
+    static const bool on = !getenv("MOTORACER_3D_MENU_CARDS") || atoi(getenv("MOTORACER_3D_MENU_CARDS")) != 0;
+    static Card shown[MAX_CARDS];    // the boxes of the page on screen
+    static int nshown = 0, shown_page = -2;
+    static float k = 0.f;            // 0: at the backdrop's depth .. 1: at the card depth
+    static uint64_t prev_ms = 0;
+    const uint64_t now = SDL_GetTicks();
+    const float dt = prev_ms && now > prev_ms ? static_cast<float>(std::min<uint64_t>(now - prev_ms, 100)) : 0.f;
+    prev_ms = now;
+    Card cur[MAX_CARDS];
+    const int n = on ? read_cards(cur, std::min(max, MAX_CARDS)) : 0;
+    const int page = game::menu_page();
+    // A new page sets up its items at once, while the old page's picture stays a few frames more (then
+    // shatters over the new one): its boxes are kept and eased back, and the new page's are taken when its
+    // picture shows (the transition's first frame) or the old ones are down.
+    if (page != shown_page && (new_page_shown || k <= 0.f || !nshown)) {
+        shown_page = page;
+        nshown = 0;
+        k = 0.f;
+    }
+    const bool same = page == shown_page;
+    if (same && n) {
+        memcpy(shown, cur, sizeof(Card) * static_cast<size_t>(n));
+        nshown = n;
+    }
+    static const float in_ms = 300.f, out_ms = 150.f;
+    k = same && n ? std::min(1.f, k + dt / in_ms) : std::max(0.f, k - dt / out_ms);
+    const float bg = stereo_menu_bg(), card = stereo_menu_card();
+    *depth = bg + (card - bg) * k;
+    const int m = std::min(nshown, max);
+    memcpy(out, shown, sizeof(Card) * static_cast<size_t>(m));
+    return m;
+}
+}  // namespace n3ds_gfx

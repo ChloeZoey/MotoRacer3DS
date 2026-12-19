@@ -81,9 +81,10 @@ void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres 
 // Whether the current map mirrors the winding (for cull mode translation).
 bool map_mirrors();
 // Stereo: this eye's clip offset at infinity (ey: screen x), the screen plane's sz and the depth curve
-// (d3d.v.pica); set_eye_const: a constant clip offset (screen x) for flat pictures.
+// (d3d.v.pica); set_eye_const: a constant clip offset (screen x) for flat pictures, and rmin > 0 a floor on
+// conv / sz (the deepest a 3D draw goes: 1 - rmin^gamma of the separation).
 void set_eye(float ex, float ey, float conv, float gamma);
-void set_eye_const(float cy);
+void set_eye_const(float cy, float rmin = 0.f);
 void set_texm(float su, float sv, float ou, float ov);
 // w from the game's rhw (perspective-correct: textured draws) or w = 1 (untextured draws: the game leaves
 // rhw unset there; Direct3D 5 interpolates their colours in screen space).
@@ -97,6 +98,13 @@ void draw_quad(float x0, float y0, float x1, float y1, uint32_t argb_tl, uint32_
                float shift = 0.f,    // shift: constant clip offset in screen x (stereo depth of a flat picture)
                bool far_depth = false);   // also write the far depth (a background replacing a clear)
 
+// A CPU-drawn picture (dw x dh texels at the top-left of a 512x256 texture) at (ox, oy) on the current
+// screen, flat at clip shift `shift`; then each of the n card boxes (game pixels of a picture drawn at
+// `scale` screen pixels per game pixel) again over it at `card_shift` (the menus' raised buttons).
+struct Card { float x0, y0, x1, y1; };
+void draw_picture(float ox, float oy, float dw, float dh, C3D_Tex *tex, float shift, float scale = 1.f,
+                  const Card *cards = nullptr, int n = 0, float card_shift = 0.f);
+
 // Stereo settings (env overrides, docs/notes/30-3ds-port.md): total separation in pixels at infinity at
 // full slider; the screen plane's sz and the depth curve in races and elsewhere; the depth of flat
 // pictures (fraction of the separation).
@@ -104,10 +112,20 @@ float stereo_sep();
 float stereo_conv(bool race);
 float stereo_gamma();
 float stereo_flat_depth();
-// Menu frames with 3D models over a CPU-drawn picture (the bike select page): the picture's depth and the
-// models' depth curve (their nearest point on the screen plane).
+// Outside races (menus, one fixed scheme; gfx3ds.cpp): the pictures' depth, the menu cards' depth, the 3D
+// models' screen plane sz and depth curve, and the floor that keeps them in front of the pictures.
+// menus_seen: a CPU-drawn menu frame was presented (before it: the intro, which keeps the scene curve).
 float stereo_menu_bg();
+float stereo_menu_card();
+float stereo_menu_conv();
+float stereo_menu_model_conv(int page);
 float stereo_menu_model_gamma();
+float stereo_menu_floor();
+extern bool menus_seen;
+// The menu page's sprite buttons / cards (the game's item list) in 640x480 game pixels, for the card depth:
+// at most `max` boxes (x0, y0, x1, y1) into `out`; 0 outside the menus. Game thread.
+constexpr int MAX_CARDS = 12;
+int menu_cards(Card *out, int max, float *depth, bool new_page_shown = false);
 
 // Stereo: the 3D slider (0..1) read once per presented frame.
 float slider();

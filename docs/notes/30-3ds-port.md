@@ -572,7 +572,7 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
 
 ### Stereo 3D (reworked 2026-12-19 after the owner's first hardware run)
 - Everywhere the slider is above 0.02: races, the intro, the menus. Both eyes replay the same recording
-  with a shift in the vertex shader: clip.x += eye * (1 - min(conv / sz, 1)^gamma) + eyc, i.e. nothing
+  with a shift in the vertex shader: clip.x += eye * (1 - clamp(conv / sz, floor, 1)^gamma) + eyc, i.e. nothing
   in front of the screen plane (sz <= conv sits on it), the full separation at infinity; gamma < 1
   spreads the depths beyond the plane (1 would be the physical parallax, which puts everything past the
   bike almost at infinity).
@@ -584,19 +584,47 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
   0.0045 just in front of the bike (`MOTORACER_3D_CONV`; the bike then sits ~2.5-6 px of disparity
   behind the screen, scenery 15-18 px), menus / intro 0.012 (`MOTORACER_3D_CONV_MENU`), gamma 0.5
   (`MOTORACER_3D_GAMMA`). HUD-depth draws (sz 0 / 1/65536) stay on the screen plane.
-- Flat pictures (CPU-drawn menu frames, CPU uploads in D3D frames): a constant shift putting them 25%
-  of the separation behind the screen (`MOTORACER_3D_FLAT`); the menus' D3D sprites at sz 0 stay on the
-  plane, in front of them.
-- Menus with 3D models over a CPU-drawn picture (bike select, name entry; owner: "the biker looks flat
-  against the background"): with the old settings the rider (sz 0.022-0.024) got 1 - sqrt(0.012/0.023)
-  = 0.28 of the separation, the picture 0.25 — the same depth. Now (not in races) a frame that has a
-  CPU upload and non-HUD 3D draws after it gets its screen plane at the models' nearest sz (the model's
-  front on the screen), gamma 3 for the model's own depth (`MOTORACER_3D_MENU_MODEL_GAMMA`) and the
-  picture 0.4 of the separation behind (`MOTORACER_3D_MENU_BG`). Pictures without models (title, plain
-  menus) keep 0.25. Measured in Azahar exact shots (`MOTORACER_3DS_SHOT`, topl vs topr, FORCE=1,
-  sep 20): bike page picture incl. its text 8 px of disparity (was 5), rider 3-4 px (was ~5-6);
-  name entry letters ~1 px, picture 8 px; title screen still 5 px. The shots come straight from the
-  render targets, so this check needs no Azahar config change.
+- Flat pictures in races (CPU uploads in D3D race frames): a constant shift putting them 25% of the
+  separation behind the screen (`MOTORACER_3D_FLAT`); D3D sprites at sz 0 stay on the plane.
+- Menus: one depth scheme (2026-12-19, owner on f49304e: "the sudden 3D depth change between the previous
+  menu and the biker select is pretty jarring ... at first the menu and biker are behind the transition,
+  then suddenly the biker pops out"; and "the cards in the main menu could be raised a bit more than the
+  background"). How the menus are drawn (dumps with `MOTORACER_3DS_DUMP_EVERY`, which now log the time
+  on the shot clock and the menu page): a page at rest is a CPU-drawn 640x480 picture (`present16`, or an
+  upload in a D3D frame); a page transition is D3D: the new page's picture (upload) under the old page as
+  a full-screen textured mesh (131 triangles) that starts at sz 0.0284-0.0287 on every transition seen
+  (title, name, main menu, select mode / race, bike) and shatters towards the viewer down to sz 0.004 in
+  ~1 s; the bike page is its picture plus the rider (sz 0.0214-0.0248); the name page its picture plus 3D
+  letters that fly in from sz ~0.09 to rest at 0.036-0.0375; the title a light sweep at sz 0.081. The
+  f49304e rule (screen plane at the frame's nearest model, picture at 0.4 only in frames with models; 0.25
+  otherwise) changed every depth whenever models came or went, and took the shards for models.
+  Now one fixed scheme for every non-race frame (`gfx3ds.cpp` `stereo_menu_*`, `d3d_c3d.cpp` render()):
+  - every picture at 0.4 of the separation behind the screen (`MOTORACER_3D_MENU_BG`; 8 px at full slider);
+  - the page's sprite buttons / cards (the game's item list, as `menu_nav.cpp` reads it, at their current
+    slide-in position each frame; `n3ds_gfx::menu_cards`) drawn again over the picture as their own quads
+    at 0.2 (`MOTORACER_3D_MENU_CARD`; 4 px; `MOTORACER_3D_MENU_CARDS=0` off). The item list is rebuilt
+    by the next page's set-up the moment a button is pressed while the old picture stays a few frames:
+    the old boxes are kept and eased back to the picture's depth (150 ms), the new page's eased forward
+    (300 ms) from the transition's first frame (the new page under the shards) — no card snaps. The
+    picture's own copy of a card shows ~2 px beside it per eye (the card's "edge"), by design;
+  - 3D draws by one fixed curve 1 - (conv / sz)^1.57, never deeper than the pictures (a floor on conv / sz
+    in the vertex shader, `eyc.z`): full-screen meshes (`Cmd::page`: a draw spanning 3/4 of the picture
+    each way; looked for only after a non-race present) with conv 0.0207, which puts a page at rest
+    (0.0287) exactly on the pictures' depth and brings the shards forward to the screen as they fly at
+    the viewer; models with a screen plane per page (`stereo_menu_model_conv`): 0.0207
+    (`MOTORACER_3D_MENU_CONV`; the rider's front ~1 px behind the screen, its back ~5 px), the name page
+    0.035 (`MOTORACER_3D_MENU_CONV_NAME`; the letters fly in from the pictures' depth to 1-2 px), the
+    title's sweep on its picture; gamma `MOTORACER_3D_MENU_MODEL_GAMMA`;
+  - before the first CPU-drawn menu frame (the intro's 3D scenes) the models keep the scene curve (conv
+    0.012, gamma 0.5); its pictures are at 0.4 already.
+  Measured (Azahar exact shots, `MOTORACER_3D_FORCE=1`, sep 20; block disparity left vs right eye over
+  the top screen every 120-250 ms through title -> name -> main menu -> select mode -> select race ->
+  bike page -> race loading): every picture 8 px on every page and during every transition (before: 5 on
+  plain pages, 8 on the bike page, 3-9 jumping during transitions), cards 4 px (main menu Solo / Link /
+  Options / Exit, select mode cards, arrows and buttons, the title's Start), 6 px mid-ease after a press,
+  the shards from the pictures' depth to 0 px as they fly out, the bike page's rider 1-3 px from its
+  first frame under the shards, the name letters 1-2 px. (A shot can catch a frame replayed for a CPU
+  read-back, left eye only — one such pair read 4 px; not a displayed frame.)
 - Edges: in full-screen pictures the 3D draws are enlarged horizontally by (1 + sep / 400) about the
   centre in stereo (overscan) so the shifted far plane still covers the screen edges (no black strip);
   4:3 pictures shift into their black bars.

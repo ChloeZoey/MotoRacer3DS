@@ -54,7 +54,7 @@ C3D_RenderTarget *targets[3] = {};
 DVLB_s *dvlb = nullptr;
 shaderProgram_s program;
 int u_mapx = -1, u_mapy = -1, u_eye = -1, u_eyc = -1, u_texm = -1, u_dep = -1;
-float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {}, cur_eyc = 0;
+float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {}, cur_eyc = 0, cur_eyc_min = 0;
 bool cur_map_set = false, cur_eye_set = false, cur_texm_set = false, cur_eyc_set = false;
 int cur_persp = -1;   // dep.zw: the game's rhw (1) or w = 1 (0); -1 unknown
 bool mirror = false;
@@ -815,11 +815,12 @@ void set_eye(float ex, float ey, float conv, float gamma) {
     C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye, ex, ey, conv, gamma);
 }
 
-void set_eye_const(float cy) {
-    if (cur_eyc_set && cur_eyc == cy) return;
+void set_eye_const(float cy, float rmin) {
+    if (cur_eyc_set && cur_eyc == cy && cur_eyc_min == rmin) return;
     cur_eyc = cy;
+    cur_eyc_min = rmin;
     cur_eyc_set = true;
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eyc, 0.f, cy, 0.f, 0.f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eyc, 0.f, cy, rmin, 0.f);
 }
 
 void set_texm(float su, float sv, float ou, float ov) {
@@ -885,6 +886,20 @@ void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c
     state_dirty();
 }
 
+void draw_picture(float ox, float oy, float dw, float dh, C3D_Tex *tex, float shift, float scale, const Card *cards, int n,
+                  float card_shift) {
+    draw_quad(ox, oy, ox + dw, oy + dh, ~0u, ~0u, ~0u, ~0u, tex, 0.f, 1.f, dw / 512.f, 1.f - dh / 256.f, shift);   // t = 1: first row
+    if (card_shift == shift) return;
+    for (int i = 0; i < n; i++) {
+        // on whole texels of the scaled picture, inside it
+        const float x0 = std::max(0.f, std::round(cards[i].x0 * scale)), x1 = std::min(dw, std::round(cards[i].x1 * scale));
+        const float y0 = std::max(0.f, std::round(cards[i].y0 * scale)), y1 = std::min(dh, std::round(cards[i].y1 * scale));
+        if (x1 <= x0 || y1 <= y0) continue;
+        draw_quad(ox + x0, oy + y0, ox + x1, oy + y1, ~0u, ~0u, ~0u, ~0u, tex, x0 / 512.f, 1.f - y0 / 256.f, x1 / 512.f,
+                  1.f - y1 / 256.f, card_shift);
+    }
+}
+
 namespace {
 float env_f(const char *k, float d) {
     const char *v = getenv(k);
@@ -902,11 +917,39 @@ float stereo_conv(bool race) {
 }
 float stereo_gamma() { static const float v = env_f("MOTORACER_3D_GAMMA", 0.5f); return v; }
 float stereo_flat_depth() { static const float v = env_f("MOTORACER_3D_FLAT", 0.25f); return v; }
+// Outside races (docs/notes/30-3ds-port.md, Stereo 3D, "Menus: one depth scheme"): one fixed scheme for
+// every menu frame, CPU-drawn or Direct3D, so nothing changes depth between pages, transitions and the
+// bike page. The page pictures at stereo_menu_bg() of the separation; the menus' buttons / cards
+// (sprite items) at stereo_menu_card(), in front of them; page meshes (a transition's shards) by a fixed
+// curve that puts a page at rest (sz 0.0287, where every transition starts) on the backdrop's depth and
+// brings the shards to the screen as they fly at the viewer; models by the same curve with a screen
+// plane per page (stereo_menu_model_conv); nothing 3D deeper than the backdrop.
 float stereo_menu_bg() { static const float v = std::clamp(env_f("MOTORACER_3D_MENU_BG", 0.4f), 0.f, 1.f); return v; }
-float stereo_menu_model_gamma() {
-    static const float v = std::clamp(env_f("MOTORACER_3D_MENU_MODEL_GAMMA", 3.f), 0.1f, 16.f);
+float stereo_menu_card() {
+    static const float v = std::clamp(env_f("MOTORACER_3D_MENU_CARD", 0.2f), 0.f, 1.f);
     return v;
 }
+float stereo_menu_conv() { static const float v = std::max(env_f("MOTORACER_3D_MENU_CONV", 0.0207f), 1e-4f); return v; }
+// The models' screen plane by page: each page's 3D scene has its own scale. The bike page's rider rests
+// at sz 0.0214-0.0248 (front ~1 px behind the screen, back ~5 px); the name page's letters fly in from
+// ~0.09 (on the backdrop) to 0.036-0.0375 (conv 0.035: 1-2 px); elsewhere (the title's light sweep at
+// 0.081) models stay on the backdrop.
+float stereo_menu_model_conv(int page) {
+    static const float name = std::max(env_f("MOTORACER_3D_MENU_CONV_NAME", 0.035f), 1e-4f);
+    return page == 15 ? name : stereo_menu_conv();
+}
+float stereo_menu_model_gamma() {
+    // f(sz) = 1 - (conv / sz)^gamma: the page mesh at rest (sz 0.0287) -> 0.4, the rider's front (0.0214)
+    // -> 0.05, its back (0.0248) -> 0.25
+    static const float v = std::clamp(env_f("MOTORACER_3D_MENU_MODEL_GAMMA", 1.57f), 0.1f, 16.f);
+    return v;
+}
+float stereo_menu_floor() {
+    // the ratio conv / sz whose shift is the backdrop's: 1 - r^gamma = bg
+    static const float v = std::pow(1.f - stereo_menu_bg(), 1.f / stereo_menu_model_gamma());
+    return v;
+}
+bool menus_seen = false;
 
 float slider() {
     static const char *force = getenv("MOTORACER_3D_FORCE");   // dev: a fixed slider position (emulator tests)
