@@ -15,6 +15,7 @@ namespace n3ds_gfx {
 
 uint16_t morton_x[1024], morton_y[1024];
 Stats stats{};
+bool cpu_frame_presented = false;
 
 namespace {
 
@@ -238,7 +239,10 @@ void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c
     state_dirty();
 }
 
-float slider() { return osGet3DSliderState(); }
+float slider() {
+    static const char *force = getenv("MOTORACER_3D_FORCE");   // dev: a fixed slider position (emulator tests)
+    return force ? static_cast<float>(atof(force)) : osGet3DSliderState();
+}
 
 void set_stereo(bool on) {
     static int cur = -1;

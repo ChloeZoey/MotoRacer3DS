@@ -97,6 +97,7 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
     g::frame_end();
     g::arena_flip();
     g::stats.frames++;
+    g::cpu_frame_presented = true;
     g::stats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
     g::stats_tick();
 }

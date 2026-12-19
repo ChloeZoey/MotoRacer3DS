@@ -67,6 +67,8 @@ extern uint16_t morton_x[1024], morton_y[1024];    // set by init: x / y parts o
 void downscale_to_tex(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool rgb555, uint16_t *tex,
                       uint32_t tw, uint32_t dw, uint32_t dh);
 
+extern bool cpu_frame_presented;   // set by the CPU-frame presenter (the race HUD layout starts over)
+
 // Profiling / stats
 struct Stats {
     uint32_t frames, draws, tris, tex_converts, flushes, clears;

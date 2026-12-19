@@ -445,6 +445,8 @@ void bind_vertices(Replay &r, TLVertex *v) {
     BufInfo_Add(bi, v, sizeof(TLVertex), 4, 0x2C10);   // (sx sy sz rhw), colour, 4 bytes skipped (specular), (tu tv)
 }
 
+bool race_reset = true;   // a menu frame was presented: the next race starts a new HUD layout
+
 // Element placement on the bottom screen: screen = game * s + (tx, ty).
 struct Place { float s, tx, ty; };
 std::vector<Place> elem_place;
@@ -490,7 +492,13 @@ void replay(g::Screen scr, Pass pass, float eye_px) {
             g::set_eye(0, 0, 0, 0);
             cur_elem = c.elem;
         }
-        apply_state(r, c);
+        if (!top && elem_place[static_cast<size_t>(c.elem)].s != std::floor(elem_place[static_cast<size_t>(c.elem)].s) && c.tex) {
+            Cmd f = c;   // a HUD group enlarged by a fraction: filtered, so the glyphs stay even
+            f.st.mag = f.st.min = 1;
+            apply_state(r, f);
+        } else {
+            apply_state(r, c);
+        }
         bind_vertices(r, c.verts);
         C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(c.count), C3D_UNSIGNED_SHORT, c.idx);
         g::stats.draws++;
@@ -559,27 +567,102 @@ void hud_layout() {
             }
         }
     }
-    std::vector<int> elem_of_root(n, -1);
+    // Corner elements, grouped by screen region (left / right column x top / middle / bottom row): a
+    // group keeps its own layout and is scaled about its corner of the bottom screen. The largest scale of
+    // 2, 1.5, 1 that overlaps nothing placed so far (nor the 1:1 boxes of the groups still to place) is
+    // taken, in the order: gauges (bottom right), bottom left, top left, top right, the middle rows.
+    struct Group { Box b; bool used = false; Place p{1.f, 0.f, 0.f}; };
+    Group groups[6];
+    // The groups' boxes are kept over the race (sticky_box, reset by a menu frame) so the layout does
+    // not jump as elements come and go (the best lap appears after a lap, messages blink).
+    static Box sticky[6];
+    static bool sticky_used[6];
+    if (race_reset || g::cpu_frame_presented) {
+        race_reset = g::cpu_frame_presented = false;
+        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false;
+    }   // index: column (0 left, 1 right) * 3 + row (0 top, 1 middle, 2 bottom)
+    std::vector<int> group_of(n, -1);
     for (size_t i = 0; i < n; i++) {
         if (!member[i]) continue;
-        const size_t r = root(i);
-        const Box &b = box[r];
+        const Box &b = box[root(i)];
         if (b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f) continue;   // fades, backdrops, the race-end place
-        const float cx = (b.x0 + b.x1) * 0.5f;
+        const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
         if (cx >= W / 3.f && cx <= W * 2.f / 3.f) continue;              // middle column: stays on top
-        if (elem_of_root[r] < 0) {
-            elem_of_root[r] = static_cast<int>(elem_place.size());
-            // same corner of the bottom screen, 1:1
-            const float cy = (b.y0 + b.y1) * 0.5f;
-            Place p{1.f, 0.f, 0.f};
-            if (cx > W / 2.f) p.tx = static_cast<float>(g::BOT_W) - W;   // right side: keep the distance to the right edge
-            (void)cy;
-            p.ty = 0.f;
-            elem_place.push_back(p);
+        const int gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
+        Group &gr = groups[gi];
+        const Cmd &c = cmds[hud[i]];
+        gr.used = true;
+        gr.b.x0 = std::min(gr.b.x0, c.x0); gr.b.y0 = std::min(gr.b.y0, c.y0);
+        gr.b.x1 = std::max(gr.b.x1, c.x1); gr.b.y1 = std::max(gr.b.y1, c.y1);
+        group_of[i] = gi;
+    }
+    bool changed = false;
+    for (int k = 0; k < 6; k++) {
+        if (!groups[k].used) continue;
+        Box &sb = sticky[k];
+        const Box o = sb;
+        sb.x0 = std::min(sb.x0, groups[k].b.x0); sb.y0 = std::min(sb.y0, groups[k].b.y0);
+        sb.x1 = std::max(sb.x1, groups[k].b.x1); sb.y1 = std::max(sb.y1, groups[k].b.y1);
+        changed |= !sticky_used[k] || memcmp(&o, &sb, sizeof sb);
+        sticky_used[k] = true;
+    }
+    for (int k = 0; k < 6; k++) {
+        groups[k].b = sticky[k];
+        groups[k].used = sticky_used[k];
+    }
+    const float BW = static_cast<float>(g::BOT_W), BH = static_cast<float>(g::BOT_H), M = 3.f;
+    auto place = [&](int gi, float k, Box *out) {
+        const Group &gr = groups[gi];
+        const bool right = gi >= 3;
+        const int row = gi % 3;
+        Place p{k, 0.f, 0.f};
+        // anchors: the band's corner / edge -> the bottom screen's (with a small margin when enlarged)
+        const float ax = right ? W : 0.f, bx = right ? BW - (k > 1.f ? M : 0.f) : (k > 1.f ? M : 0.f);
+        const float ay = row == 0 ? 0.f : row == 2 ? H : (gr.b.y0 + gr.b.y1) * 0.5f;
+        const float by = row == 0 ? (k > 1.f ? M : 0.f) : row == 2 ? BH - (k > 1.f ? M : 0.f) : ay * BH / H;
+        p.tx = bx - ax * k;
+        p.ty = by - ay * k;
+        out->x0 = gr.b.x0 * k + p.tx; out->x1 = gr.b.x1 * k + p.tx;
+        out->y0 = gr.b.y0 * k + p.ty; out->y1 = gr.b.y1 * k + p.ty;
+        return p;
+    };
+    auto overlap = [](const Box &a, const Box &b) {
+        return a.x0 < b.x1 + 2 && b.x0 < a.x1 + 2 && a.y0 < b.y1 + 2 && b.y0 < a.y1 + 2;
+    };
+    static const int order[6] = {5, 2, 0, 3, 4, 1};
+    std::vector<Box> placed;
+    for (int oi = 0; oi < 6; oi++) {
+        const int gi = order[oi];
+        if (!groups[gi].used) continue;
+        static const float ks[3] = {2.f, 1.5f, 1.f};
+        for (float k : ks) {
+            Box bb;
+            const Place p = place(gi, k, &bb);
+            bool ok = k == 1.f || (bb.x0 >= 0 && bb.x1 <= BW && bb.y0 >= 0 && bb.y1 <= BH);
+            for (const Box &o : placed) ok = ok && (k == 1.f || !overlap(bb, o));
+            for (int oj = oi + 1; oj < 6 && ok && k > 1.f; oj++) {
+                if (!groups[order[oj]].used) continue;
+                Box ob;
+                place(order[oj], 1.f, &ob);
+                ok = !overlap(bb, ob);
+            }
+            if (ok) {
+                groups[gi].p = p;
+                placed.push_back(bb);
+                break;
+            }
         }
+        if (changed)
+            log("3ds hud: group %d box %.0f,%.0f..%.0f,%.0f -> scale %.1f at %.0f,%.0f\n", gi, groups[gi].b.x0, groups[gi].b.y0,
+                groups[gi].b.x1, groups[gi].b.y1, groups[gi].p.s, groups[gi].p.tx, groups[gi].p.ty);
+        elem_place.push_back(groups[gi].p);
+        groups[gi].p.s = -static_cast<float>(elem_place.size() - 1) - 1.f;   // remember the index (negative)
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (group_of[i] < 0) continue;
         Cmd &c = cmds[hud[i]];
         c.bottom = true;
-        c.elem = elem_of_root[r];
+        c.elem = static_cast<int>(-groups[group_of[i]].p.s - 1.f);
     }
 }
 
@@ -813,6 +896,7 @@ bool present_flip(Surface *back) {
         return false;
     }
     if (cpu_dirty) record_upload();
+    race_reset = true;
     render(true, false);
     frame_used = false;
     host::count_frame();
