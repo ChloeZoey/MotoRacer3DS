@@ -31,7 +31,7 @@ Mode mode() {
         rt::log("native render: %s\n", r == OFF ? "off" : r == ON ? "on" : "check against translated code");
         return r;
     }();
-    return m;
+    return m != CHECK || native::check_started() ? m : ON;
 }
 
 constexpr uint32_t EB_OBJ = 0x624afc;       // execute-buffer object; +4 vertex write pointer, +8 instruction pointer

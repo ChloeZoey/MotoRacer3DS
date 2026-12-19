@@ -34,6 +34,17 @@ extern "C" void f_00497d60_t(void);
 extern "C" void f_00497080(void);
 extern "C" void f_0040c7e0_t(void);
 
+namespace native {
+bool check_started() {
+    static const uint64_t from = getenv("MOTORACER_NATIVE_CHECK_FROM") ? strtoull(getenv("MOTORACER_NATIVE_CHECK_FROM"), nullptr, 10) : 0;
+    static bool started = false;
+    if (started) return true;
+    if (SDL_GetTicks() < from) return false;
+    if (from) rt::log("native: check mode from now (MOTORACER_NATIVE_CHECK_FROM)\n");
+    return started = true;
+}
+}  // namespace native
+
 namespace {
 
 using namespace native;
@@ -119,7 +130,12 @@ void transform() {
     const float near_z = RDF32A(NEAR_Z);
     uint32_t fsw = F.sw;
     uint32_t o = out0;
+#if defined(__arm__) && defined(__VFP_FP__) && !defined(__SOFTFP__) && defined(RECOMP_FPU_FLOAT)
+    const bool nearest = ((F.cw >> 10) & 3) == 0;   // fistp in the default rounding: VFP vcvtr inline
+#endif
+    float last_z = 0;
     for (uint32_t i = 0; i < n; i++, src += 12, o += 28) {
+        __builtin_prefetch(mb + src + 48);
         // source vertices can be 2-byte aligned (objects packed in the exe's data): unaligned loads
         const fpu_t vx = RDF32(src), vy = RDF32(src + 4), vz = RDF32(src + 8);
         const float x = static_cast<float>(((vx * c0 + vy * c3) + vz * c6) + c9);
@@ -131,10 +147,26 @@ void transform() {
         WRF32A(o + 8, z);
         WR32A(o + 12, flags);
         WRF32A(o + 24, rhw);
-        if (BELOW(static_cast<fpu_t>(z), static_cast<fpu_t>(near_z))) continue;   // nearer than the near plane (or NaN): no screen position
-        WR32A(o + 20, static_cast<uint32_t>(F_TO_I32(cy - static_cast<fpu_t>(rhw) * y)));
-        WR32A(o + 16, static_cast<uint32_t>(F_TO_I32(static_cast<fpu_t>(rhw) * x + cx)));
+        last_z = z;
+        if (!(z >= near_z)) continue;   // nearer than the near plane (or NaN): no screen position (FCOM C0)
+        const fpu_t sy = cy - static_cast<fpu_t>(rhw) * y, sx = static_cast<fpu_t>(rhw) * x + cx;
+#if defined(__arm__) && defined(__VFP_FP__) && !defined(__SOFTFP__) && defined(RECOMP_FPU_FLOAT)
+        if (nearest && sy >= -2147483648.0f && sy < 2147483648.0f && sx >= -2147483648.0f && sx < 2147483648.0f) {
+            float ty, tx;
+            __asm__("vcvtr.s32.f32 %0, %1" : "=t"(ty) : "t"(sy));
+            __asm__("vcvtr.s32.f32 %0, %1" : "=t"(tx) : "t"(sx));
+            uint32_t iy, ix;
+            memcpy(&iy, &ty, 4);
+            memcpy(&ix, &tx, 4);
+            WR32A(o + 20, iy);
+            WR32A(o + 16, ix);
+            continue;
+        }
+#endif
+        WR32A(o + 20, static_cast<uint32_t>(F_TO_I32(sy)));
+        WR32A(o + 16, static_cast<uint32_t>(F_TO_I32(sx)));
     }
+    if (n) fsw = fcom(fsw, last_z, near_z);   // the status word of the last compare
     F.sw = static_cast<uint16_t>(fsw);
     R.eax = R.edx = out0;
     R.ecx = 0;
@@ -187,12 +219,31 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
     R.esp = sp + 20;   // ret 0x10
     if (!verts) { R.eax = 0; return; }
     if (static_cast<int32_t>(count) <= 0) { R.eax = count; return; }
+    // The x87 status word: FCOM only sets C0 / C2 / C3, so it is the one before the loop with the codes
+    // of the last compare. Compares just remember their operands (one VFP compare each instead of
+    // the whole FCOM ladder); the word is made where it is read (the calls, the end).
     uint32_t fsw = F.sw, edx = R.edx;
+    float cmp_a = 0, cmp_b = 0;
+    bool cmp_any = false;
+    auto fsw_now = [&] { if (cmp_any) fsw = fcom(fsw, cmp_a, cmp_b), cmp_any = false; return fsw; };
+#undef BELOW
+#undef BELOW_EQ
+#define BELOW(a, b) (cmp_a = (a), cmp_b = (b), cmp_any = true, !(cmp_a >= cmp_b))      /* C0: below or unordered */
+#define BELOW_EQ(a, b) (cmp_a = (a), cmp_b = (b), cmp_any = true, !(cmp_a > cmp_b))    /* C0 | C3 */
+    // globals read once (the polygon setup a visible face calls does not write them; they are read
+    // again after each call all the same), the face counter kept in a register between calls
+    uint32_t counter = RD32A(FACE_COUNTER);
+    float near_z = RDF32A(NEAR_Z);
+    int32_t xmin = static_cast<int32_t>(RD32A(SCR_XMIN)), ymin = static_cast<int32_t>(RD32A(SCR_YMIN));
+    int32_t xmax = static_cast<int32_t>(RD32A(SCR_XMAX)), ymax = static_cast<int32_t>(RD32A(SCR_YMAX));
+    bool clip_test = RD32A(CLIP_ON) && !RD32A(CLIP_OFF);
     const uint32_t frame = sp - (var == FACES_7F0 ? 0x3c : 0x40);   // esp inside the function
     for (uint32_t i = 1;; i++, face += 0x40) {
+        __builtin_prefetch(mb + face + 0x80);          // the face after next (records are 64 bytes:
+        __builtin_prefetch(mb + face + 0x80 + 0x38);   // its two cache lines)
         const bool skip = var == FACES_7F0 ? RD16(face) == 0xd : (RD8(face + 0x38) & 1) && RD16(face) == 0xd;
         if (!skip) {
-            WR32A(FACE_COUNTER, RD32A(FACE_COUNTER) + 1);
+            counter++;
             const uint32_t v0 = verts + RD16(face + 0x2c) * 28u, v1 = verts + RD16(face + 0x2e) * 28u;
             const uint32_t v2 = verts + RD16(face + 0x30) * 28u, v3 = verts + RD16(face + 0x32) * 28u;
             edx = v0;
@@ -211,7 +262,6 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
                 if (!BELOW_EQ(RDF32A(ref + 8), z2)) ref = v2;
                 if (!BELOW_EQ(RDF32A(ref + 8), z3)) ref = v3;
             }
-            const float near_z = RDF32A(NEAR_Z);
             if (BELOW_EQ(RDF32A(ref + 8), near_z)) goto next;
             {
                 uint32_t flags = 0, vis = 0;
@@ -232,17 +282,15 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
                 } else {
                     // screen space: off one side entirely?
                     const uint32_t vs[4] = {v0, v1, v2, v3};
-                    const int32_t xmin = static_cast<int32_t>(RD32A(SCR_XMIN)), ymin = static_cast<int32_t>(RD32A(SCR_YMIN));
-                    const uint32_t xmax = RD32A(SCR_XMAX), ymax = RD32A(SCR_YMAX);
                     uint32_t cx = 3, cy = 3;
                     for (uint32_t v : vs) {
                         const uint32_t x = RD32A(v + 0x10);
-                        if (x > xmax) cx += static_cast<int32_t>(x) < xmin ? -1 : 1;
+                        if (x > static_cast<uint32_t>(xmax)) cx += static_cast<int32_t>(x) < xmin ? -1 : 1;
                     }
                     if (cx < 7) {
                         for (uint32_t v : vs) {
                             const uint32_t y = RD32A(v + 0x14);
-                            if (y > ymax) cy += static_cast<int32_t>(y) < ymin ? -1 : 1;
+                            if (y > static_cast<uint32_t>(ymax)) cy += static_cast<int32_t>(y) < ymin ? -1 : 1;
                         }
                     }
                     if (cx < 7 && cy < 7) {
@@ -258,9 +306,7 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
                 // rejected faces); only edx (scratch) differs
                 if (var == FACES_7F0 && static_cast<int32_t>(vis) <= 0x3f800000) goto next;   // not > 1.0
                 (void)rejected;
-                if (RD32A(CLIP_ON) && !RD32A(CLIP_OFF)) {
-                    const int32_t xmin = static_cast<int32_t>(RD32A(SCR_XMIN)), xmax = static_cast<int32_t>(RD32A(SCR_XMAX));
-                    const int32_t ymin = static_cast<int32_t>(RD32A(SCR_YMIN)), ymax = static_cast<int32_t>(RD32A(SCR_YMAX));
+                if (clip_test) {
                     const uint32_t vs[4] = {v0, v1, v2, v3};
                     for (int k = 0; k < 4; k++) {
                         const int32_t x = static_cast<int32_t>(RD32A(vs[k] + 0x10)), y = static_cast<int32_t>(RD32A(vs[k] + 0x14));
@@ -309,6 +355,8 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
                         c.edx = ref;
                     }
                 }
+                fsw_now();
+                WR32A(FACE_COUNTER, counter);
                 if (dry) {
                     calls->push_back(c);
                     edx = EDX_UNKNOWN;
@@ -327,6 +375,12 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
                     if (c.target == 0x49ca70) f_0049ca70(); else f_0049c590();
                     fsw = F.sw;
                     edx = R.edx;
+                    // what the callee may have changed
+                    counter = RD32A(FACE_COUNTER);
+                    near_z = RDF32A(NEAR_Z);
+                    xmin = static_cast<int32_t>(RD32A(SCR_XMIN)), ymin = static_cast<int32_t>(RD32A(SCR_YMIN));
+                    xmax = static_cast<int32_t>(RD32A(SCR_XMAX)), ymax = static_cast<int32_t>(RD32A(SCR_YMAX));
+                    clip_test = RD32A(CLIP_ON) && !RD32A(CLIP_OFF);
                 }
             }
         }
@@ -338,8 +392,13 @@ void faces(Variant var, bool dry, std::vector<PolyCall> *calls) {
             break;
         }
     }
+    WR32A(FACE_COUNTER, counter);
     R.esp = sp + 20;
-    F.sw = static_cast<uint16_t>(fsw);
+    F.sw = static_cast<uint16_t>(fsw_now());
+#undef BELOW
+#undef BELOW_EQ
+#define BELOW(a, b) (((fsw = fcom(fsw, (a), (b))) & 0x100u) != 0)        /* fcomp; test ah, 1 */
+#define BELOW_EQ(a, b) (((fsw = fcom(fsw, (a), (b))) & 0x4100u) != 0)    /* fcomp; test ah, 0x41 */
 }
 
 // ---- 0x49c590: polygon setup — depth bucket, material, render node ----

@@ -14,12 +14,15 @@ namespace native {
 
 enum Mode { OFF, ON, CHECK };
 
+// MOTORACER_NATIVE_CHECK_FROM=<ms> (dev, with check): natives run normally until that many ms after
+// start, then check mode (slow emulators reach a race in time; the menus' checks are the slow part)
+bool check_started();
 inline Mode mode() {
     static const Mode m = [] {
         const char *e = getenv("MOTORACER_NATIVE");
         return !e ? ON : !strcmp(e, "0") ? OFF : !strcmp(e, "check") ? CHECK : ON;
     }();
-    return m;
+    return m != CHECK || check_started() ? m : ON;
 }
 
 // ---- check mode: run native and translated on the same state, compare ----
