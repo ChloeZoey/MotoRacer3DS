@@ -8,12 +8,15 @@
 ; two affine rows (mapx, mapy: game pixels -> clip x / y of the render target, which also handles the
 ; 3DS's rotated framebuffers), depth = sz (screen-linear like Direct3D) squeezed into [e, 1-e] so it
 ; never touches the near / far clip planes, plus a per-eye horizontal parallax for stereoscopic 3D:
-;   clip.xy += eye.xy * (1 - min(conv / sz, eye.w))    (conv = eye.z: the convergence depth)
-; which is exact for planar triangles (1/sz is screen-linear). eye.xy = 0 draws flat.
+;   clip.xy += eye.xy * (1 - min(conv / sz, 1) ^ gamma) + eyc.xy   (conv = eye.z, gamma = eye.w)
+; i.e. nothing in front of the screen plane (sz <= conv sits on it), eye.xy at infinity; gamma < 1
+; spreads the depths beyond the plane (gamma = 1 is the physical parallax). eyc: a constant shift
+; (flat pictures placed behind the screen). eye.xy = eyc.xy = 0 draws flat.
 
 .fvec mapx      ; clip.x = mapx.x * sx + mapx.y * sy + mapx.z
 .fvec mapy      ; clip.y = mapy.x * sx + mapy.y * sy + mapy.z
-.fvec eye       ; xy: this eye's clip offset at infinity, z: convergence sz, w: largest conv / sz (pop-out limit)
+.fvec eye       ; xy: this eye's clip offset at infinity, z: convergence sz (screen plane), w: gamma
+.fvec eyc       ; xy: constant clip offset
 .fvec texm      ; uv = (tu, tv) * texm.xy + texm.zw
 .fvec dep       ; x: depth offset e, y: depth scale (1 - 2e)
 
@@ -41,14 +44,19 @@
 	dp3 r1.x, mapx, r0
 	dp3 r1.y, mapy, r0
 
-	; stereo parallax from the linear depth
+	; stereo parallax from the linear depth: r = min(conv / sz, 1), shift = eye * (1 - r^gamma) + eyc
 	max r2.x, tiny_sz, inpos.z
 	rcp r2.x, r2.x
 	mul r2.x, eye.z, r2.x
-	min r2.x, eye.w, r2.x
+	min r2.x, ones, r2.x
+	max r2.x, tiny_sz, r2.x
+	lg2 r2.x, r2.x
+	mul r2.x, eye.w, r2.x
+	ex2 r2.x, r2.x
 	add r2.x, ones, -r2.x
 	mul r3.xy, eye.xy, r2.xx
 	add r1.xy, r1.xy, r3.xy
+	add r1.xy, eyc.xy, r1.xy
 
 	; depth d = e + clamp(sz, 0, 1) * (1 - 2e); PICA keeps -w <= z <= 0, depth buffer = -z/w
 	max r2.y, zeros, inpos.z

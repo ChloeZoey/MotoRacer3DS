@@ -33,9 +33,9 @@ bool ready = false, framing = false;
 C3D_RenderTarget *targets[3] = {};
 DVLB_s *dvlb = nullptr;
 shaderProgram_s program;
-int u_mapx = -1, u_mapy = -1, u_eye = -1, u_texm = -1, u_dep = -1;
-float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {};
-bool cur_map_set = false, cur_eye_set = false, cur_texm_set = false;
+int u_mapx = -1, u_mapy = -1, u_eye = -1, u_eyc = -1, u_texm = -1, u_dep = -1;
+float cur_map[6] = {}, cur_eye[4] = {}, cur_texm[4] = {}, cur_eyc = 0;
+bool cur_map_set = false, cur_eye_set = false, cur_texm_set = false, cur_eyc_set = false;
 bool mirror = false;
 
 // Three per-frame arenas, in turn (vertices in the first 3/4, indices in the rest, both allocated
@@ -135,12 +135,14 @@ void init() {
     u_mapx = shaderInstanceGetUniformLocation(program.vertexShader, "mapx");
     u_mapy = shaderInstanceGetUniformLocation(program.vertexShader, "mapy");
     u_eye = shaderInstanceGetUniformLocation(program.vertexShader, "eye");
+    u_eyc = shaderInstanceGetUniformLocation(program.vertexShader, "eyc");
     u_texm = shaderInstanceGetUniformLocation(program.vertexShader, "texm");
     u_dep = shaderInstanceGetUniformLocation(program.vertexShader, "dep");
     // depth squeezed into [e, 1 - e] (e = 2^-20: HUD depths 0 and 1/65536 stay apart in 24 bits)
     const float e = 1.f / 1048576.f;
     C3D_FVUnifSet(GPU_VERTEX_SHADER, u_dep, e, 1.f - 2.f * e, 0.f, 0.f);
     set_eye(0, 0, 0, 0);
+    set_eye_const(0);
     set_texm(1, 1, 0, 0);
 
     // The game's D3DTLVERTEX records as they are: (sx, sy, sz, rhw), colour, [specular], (tu, tv)
@@ -229,7 +231,7 @@ void frame_begin(bool sync, uint32_t ticket) {
     if (ticket > 0 && done() < ticket - 1) done_v.store(ticket - 1, std::memory_order_release);
     rstats.sync_wait_us += now_us() - t0;
     framing = true;
-    cur_map_set = cur_eye_set = cur_texm_set = false;
+    cur_map_set = cur_eye_set = cur_texm_set = cur_eyc_set = false;
     quad_cur = (quad_cur + 1) % NARENAS;
     quad_used = 0;
 }
@@ -312,25 +314,33 @@ void set_map(const float mx[3], const float my[3]) {
     mirror = (mx[0] * my[1] - mx[1] * my[0]) < 0.f;
 }
 
-void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres) {
+void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres, float kx) {
     // The screens are portrait framebuffers: clip x runs down the visible picture (top = +1), clip y
     // runs right to left (left = +1) — the layout Mtx_OrthoTilt produces.
     const float W = s == BOTTOM ? static_cast<float>(BOT_W) : static_cast<float>(TOP_W);
     const float H = static_cast<float>(TOP_H);
     const float c = d3d_centres ? 0.5f : 0.f;   // Direct3D 5 pixel centres are at integer coordinates
     const float mx[3] = {0.f, -2.f * scale / H, 1.f - 2.f * (oy + c * scale) / H};
-    const float my[3] = {-2.f * scale / W, 0.f, 1.f - 2.f * (ox + c * scale) / W};
+    // kx: horizontal enlargement about the screen's centre (stereo overscan): X' = W/2 + (X - W/2) * kx
+    const float my[3] = {-2.f * scale * kx / W, 0.f, kx * (1.f - 2.f * (ox + c * scale) / W)};
     set_map(mx, my);
 }
 
 bool map_mirrors() { return mirror; }
 
-void set_eye(float ex, float ey, float conv, float pop) {
-    const float e[4] = {ex, ey, conv, pop};
+void set_eye(float ex, float ey, float conv, float gamma) {
+    const float e[4] = {ex, ey, conv, gamma};
     if (cur_eye_set && !memcmp(e, cur_eye, sizeof e)) return;
     memcpy(cur_eye, e, sizeof e);
     cur_eye_set = true;
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye, ex, ey, conv, pop);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eye, ex, ey, conv, gamma);
+}
+
+void set_eye_const(float cy) {
+    if (cur_eyc_set && cur_eyc == cy) return;
+    cur_eyc = cy;
+    cur_eyc_set = true;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, u_eyc, 0.f, cy, 0.f, 0.f);
 }
 
 void set_texm(float su, float sv, float ou, float ov) {
@@ -347,7 +357,7 @@ uint32_t state_epoch_v = 1;
 void state_dirty() { state_epoch_v++; }
 
 void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c_tr, uint32_t c_bl, uint32_t c_br,
-               C3D_Tex *tex, float u0, float v0, float u1, float v1) {
+               C3D_Tex *tex, float u0, float v0, float u1, float v1, float shift) {
     constexpr size_t QB = 4 * sizeof(dx::gpu::TLVertex) + 16;
     if (quad_used + QB > QUAD_BYTES) return;
     auto *v = reinterpret_cast<dx::gpu::TLVertex *>(quad_mem[quad_cur] + quad_used);
@@ -378,10 +388,30 @@ void draw_quad(float x0, float y0, float x1, float y1, uint32_t c_tl, uint32_t c
     }
     for (int i = 1; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
     set_eye(0, 0, 0, 0);
+    set_eye_const(shift);
     set_texm(1, 1, 0, 0);
     C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, idx);
+    set_eye_const(0);
     state_dirty();
 }
+
+namespace {
+float env_f(const char *k, float d) {
+    const char *v = getenv(k);
+    return v ? static_cast<float>(atof(v)) : d;
+}
+}  // namespace
+
+// Measured sz (MOTORACER_3DS_DUMP_EVERY): the player's bike 0.006-0.0096, the track and scenery
+// 0.01-1 (median ~0.16); menu / intro models 0.014-0.09. The screen plane goes just in front of the
+// bike (it sits slightly behind the screen), nothing comes out; gamma 0.5 keeps distances apart.
+float stereo_sep() { static const float v = env_f("MOTORACER_3D_SEP", 20.f); return v; }
+float stereo_conv(bool race) {
+    static const float r = env_f("MOTORACER_3D_CONV", 0.0045f), m = env_f("MOTORACER_3D_CONV_MENU", 0.012f);
+    return race ? r : m;
+}
+float stereo_gamma() { static const float v = env_f("MOTORACER_3D_GAMMA", 0.5f); return v; }
+float stereo_flat_depth() { static const float v = env_f("MOTORACER_3D_FLAT", 0.25f); return v; }
 
 float slider() {
     static const char *force = getenv("MOTORACER_3D_FORCE");   // dev: a fixed slider position (emulator tests)

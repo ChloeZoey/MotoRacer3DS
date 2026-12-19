@@ -295,22 +295,13 @@ struct Frame {
     uint32_t s_w = 0, s_h = 0;
     bool present = false, race = false, stereo = false;
     bool clear_first = false;   // clear the top targets first (nothing rendered into them since the last present)
-    float sep = 0.f;
+    float sep = 0.f;          // stereo: total separation at infinity (pixels, slider applied)
+    float conv = 0.f, gamma = 1.f, kx = 1.f, flat = 0.f;   // screen plane sz, depth curve, overscan, flat picture depth
     uint32_t ticket = 0;
 };
 Frame frames[2];       // posted to the render thread, in turn (one queued while the other replays)
 int frame_slot = 0;
 Frame sync_frame;      // replayed on this thread
-
-// ---------- stereo ----------
-float stereo_sep() {   // pixels between the eyes' images at infinity, at full slider
-    static const float v = getenv("MOTORACER_3D_SEP") ? static_cast<float>(atof(getenv("MOTORACER_3D_SEP"))) : 14.f;
-    return v;
-}
-float stereo_conv() {   // sz of the screen plane
-    static const float v = getenv("MOTORACER_3D_CONV") ? static_cast<float>(atof(getenv("MOTORACER_3D_CONV"))) : 0.02f;
-    return v;
-}
 
 }  // namespace
 
@@ -576,19 +567,25 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
         if (c.kind == Cmd::Upload) {
             if (!top) continue;
             g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
-            g::draw_quad(off_x, off_y, off_x + s_w, off_y + s_h, ~0u, ~0u, ~0u, ~0u, c.up, 0.f, 1.f, s_w / 512.f, 1.f - s_h / 256.f);
+            // a CPU-drawn picture: flat, a little behind the screen in stereo
+            g::draw_quad(off_x, off_y, off_x + s_w, off_y + s_h, ~0u, ~0u, ~0u, ~0u, c.up, 0.f, 1.f, s_w / 512.f, 1.f - s_h / 256.f,
+                         -2.f * eye_px * f.flat / W);
             r = Replay{};
             cur_elem = -2;
             continue;
         }
         if (c.bottom == top) continue;
         if (top) {
-            if (cur_elem != -1) {
-                g::set_screen_map(scr, scale, off_x, off_y);
-                cur_elem = -1;
+            // 3D draws in stereo: enlarged horizontally by the separation so the shifted picture still
+            // covers the screen's edges; screen-depth (HUD) draws as they are
+            const bool deep = !c.hud && eye_px != 0.f;
+            const int want = deep ? -3 : -1;
+            if (cur_elem != want) {
+                g::set_screen_map(scr, scale, off_x, off_y, true, deep ? f.kx : 1.f);
+                cur_elem = want;
             }
-            if (c.hud || eye_px == 0.f) g::set_eye(0, 0, 0, 0);
-            else g::set_eye(0.f, -2.f * eye_px / W, stereo_conv(), 1.5f);
+            if (!deep) g::set_eye(0, 0, 0, 0);
+            else g::set_eye(0.f, -2.f * eye_px / W, f.conv, f.gamma);
         } else if (c.elem != cur_elem) {
             const Place &p = elem_place[static_cast<size_t>(c.elem)];
             g::set_screen_map(scr, p.s, p.tx, p.ty);
@@ -772,11 +769,15 @@ void hud_layout() {
 }
 
 // MOTORACER_3DS_DUMP=<n>: log every command of the n-th race frame (HUD layout work).
-uint32_t race_frames = 0;
-void dump_cmds() {
+// MOTORACER_3DS_DUMP_EVERY=<n>: the same for every n-th presented frame, races or not (depth tuning).
+uint32_t race_frames = 0, all_frames = 0;
+void dump_cmds(bool race) {
     static const long want = getenv("MOTORACER_3DS_DUMP") ? atol(getenv("MOTORACER_3DS_DUMP")) : -1;
-    if (want < 0 || race_frames != static_cast<uint32_t>(want)) return;
-    log("3ds dump: race frame %u, %zu commands\n", race_frames, cmds.size());
+    static const long every = getenv("MOTORACER_3DS_DUMP_EVERY") ? atol(getenv("MOTORACER_3DS_DUMP_EVERY")) : 0;
+    const bool by_race = race && want >= 0 && race_frames == static_cast<uint32_t>(want);
+    const bool by_every = every > 0 && all_frames % static_cast<uint32_t>(every) == 0;
+    if (!by_race && !by_every) return;
+    log("3ds dump: %s frame %u (presented %u), %zu commands\n", race ? "race" : "menu", race_frames, all_frames, cmds.size());
     for (size_t i = 0; i < cmds.size(); i++) {
         const Cmd &c = cmds[i];
         if (c.kind != Cmd::Draw) { log("  %3zu %s flags %u argb %08x depth %g\n", i, c.kind == Cmd::Clear ? "CLEAR" : "UPLOAD", c.flags, c.argb, c.depth); continue; }
@@ -841,12 +842,13 @@ void replay_job(void *arg) { replay_frame(*static_cast<Frame *>(arg)); }
 // else replayed here (after the render thread, if any, is idle).
 void render(bool present, bool race) {
     const uint64_t t0 = svcGetSystemTick();
-    if (race) {
-        hud_layout();
-        dump_cmds();
-        race_frames++;
+    if (race) hud_layout();
+    if (present) {
+        dump_cmds(race);
+        all_frames++;
     }
-    const float sl = race ? g::slider() : 0.f;
+    if (race) race_frames++;
+    const float sl = g::slider();   // stereo everywhere: races, intro, menus
     const bool async = present && g::async();
     Frame *f = &sync_frame;
     if (async) {
@@ -865,8 +867,13 @@ void render(bool present, bool race) {
     f->clear_first = present && !flushed_since_present;
     flushed_since_present = !present;
     f->race = race;
-    f->stereo = present && race && sl > 0.02f;
-    f->sep = stereo_sep() * sl;
+    f->stereo = present && sl > 0.02f;
+    f->sep = g::stereo_sep() * sl;
+    f->conv = g::stereo_conv(race);
+    f->gamma = g::stereo_gamma();
+    f->flat = g::stereo_flat_depth();
+    // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
+    f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
     f->ticket = g::issue();
     g::arena_flush();
     if (async) g::post(replay_job, f);

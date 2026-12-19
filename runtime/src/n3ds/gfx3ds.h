@@ -63,17 +63,30 @@ void arena_reset_current();                        // reuse the current arena (a
 void set_map(const float mx[3], const float my[3]);
 // Maps game pixels (gx, gy) -> screen pixels (ox + gx * s, oy + gy * s) on a screen target (with the
 // Direct3D half-pixel shift: pixel centres at integers).
-void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres = true);
+// kx: horizontal enlargement about the screen's centre (stereo overscan).
+void set_screen_map(Screen s, float scale, float ox, float oy, bool d3d_centres = true, float kx = 1.f);
 // Whether the current map mirrors the winding (for cull mode translation).
 bool map_mirrors();
-void set_eye(float ex, float ey, float conv, float pop);
+// Stereo: this eye's clip offset at infinity (ey: screen x), the screen plane's sz and the depth curve
+// (d3d.v.pica); set_eye_const: a constant clip offset (screen x) for flat pictures.
+void set_eye(float ex, float ey, float conv, float gamma);
+void set_eye_const(float cy);
 void set_texm(float su, float sv, float ou, float ov);
 void state_dirty();                                // forget cached GPU state (other code changed it)
 
 // Untextured / textured screen-space quad in pixels of the current map (draws immediately; its vertices
 // are in a small arena of the executing frame, not the recording arena).
 void draw_quad(float x0, float y0, float x1, float y1, uint32_t argb_tl, uint32_t argb_tr, uint32_t argb_bl,
-               uint32_t argb_br, C3D_Tex *tex = nullptr, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1);
+               uint32_t argb_br, C3D_Tex *tex = nullptr, float u0 = 0, float v0 = 0, float u1 = 1, float v1 = 1,
+               float shift = 0.f);   // shift: constant clip offset in screen x (stereo depth of a flat picture)
+
+// Stereo settings (env overrides, docs/notes/30-3ds-port.md): total separation in pixels at infinity at
+// full slider; the screen plane's sz and the depth curve in races and elsewhere; the depth of flat
+// pictures (fraction of the separation).
+float stereo_sep();
+float stereo_conv(bool race);
+float stereo_gamma();
+float stereo_flat_depth();
 
 // Stereo: the 3D slider (0..1) read once per presented frame.
 float slider();

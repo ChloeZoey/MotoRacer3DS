@@ -93,10 +93,19 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
     g::frame_begin(true, ticket);   // the GPU is done with the previous frame (and the texture)
     g::downscale_to_tex(px, w, h, pitch, rgb555, static_cast<uint16_t *>(frame_tex.data), 512, dw, dh);
     GSPGPU_FlushDataCache(frame_tex.data, frame_tex.size);
-    g::set_stereo(false);
-    g::draw_on(g::TOP_LEFT, true, 0x000000FF);
-    g::set_screen_map(g::TOP_LEFT, 1.f, 0.f, 0.f, false);
-    g::draw_quad(ox, oy, ox + dw, oy + dh, ~0u, ~0u, ~0u, ~0u, &frame_tex, 0.f, 1.f, dw / 512.f, 1.f - dh / 256.f);   // t = 1: first row
+    // stereo: the picture as a whole a little behind the screen (the side bars take the shift)
+    const float sl = g::slider();
+    const bool stereo = sl > 0.02f;
+    const float half = stereo ? 0.5f * g::stereo_sep() * sl * g::stereo_flat_depth() : 0.f;   // px per eye
+    g::set_stereo(stereo);
+    for (int eye = 0; eye < (stereo ? 2 : 1); eye++) {
+        const g::Screen scr = eye ? g::TOP_RIGHT : g::TOP_LEFT;
+        const float px = eye ? half : -half;   // left eye's picture to the left: behind the screen
+        g::draw_on(scr, true, 0x000000FF);
+        g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
+        g::draw_quad(ox, oy, ox + dw, oy + dh, ~0u, ~0u, ~0u, ~0u, &frame_tex, 0.f, 1.f, dw / 512.f, 1.f - dh / 256.f,
+                     -2.f * px / g::TOP_W);   // t = 1: first row
+    }
     g::draw_on(g::BOTTOM, true, 0x000000FF);
     g::frame_end();
     g::arena_flip(ticket);
