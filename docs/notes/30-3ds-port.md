@@ -508,6 +508,24 @@ buttons; put back bindings that may have been changed by accident there.
   top-right groups: the owner's pause menu "cut in half between the top and bottom screens".
   The layout (group boxes, the gauges' textures) starts over at every menu frame and at the game's race
   setup (0x410120, `dx::gpu::new_race`).
+- Pause menu on the bottom screen while it opens / closes (owner, f49304e: whole on top once open, "but
+  when transitioning in and out, the pause menu briefly shows on the bottom screen"). The pause menu is
+  drawn in the HUD's screen-space font (8x9 glyph quads, a 15x22 title, a growing panel) while the HUD
+  goes on; its lines slide in from the left / out to the left and right, and a line crossing the left or
+  right third formed a corner element of its own (`MOTORACER_3DS_HUD_TRACE=1` logged `B1[53,131 ...]`: the
+  line at y 131 in group 1 while sliding in; another into group 2 / 0 on the way out). Signal: the game's
+  in-race window slots 0x4e8904..0x4e8910 (run by 0x4126a0; the pause menu is 0x4e8904): non-zero from the
+  key press, 2 frames before the menu's first draw, but cleared at once when it closes, ~15 frames before
+  its closing slide ends. Now (`hud_layout`): while a slot is set and 700 ms after, the layout is frozen —
+  each HUD draw by itself goes to the bottom screen only if it lies inside a group's box from before (±1)
+  and, for sprites, uses a texture that group drew before the window (`group_tex`); anything else stays on
+  the top screen, and no group grows. Azahar (`MOTORACER_3DS_HUD_TRACE`, a scripted race, ESC at ~frame
+  700, ESC again ~frame 835): no 8x9 / 15x22 glyph and no panel on the bottom screen in any frame of the
+  opening, the open menu or the closing (before: the sliding lines in groups 1 / 0 / 2); the corner HUD
+  stays on the bottom. The game itself draws only part of its HUD while paused (frames alternate between
+  ~5, 15 and 16 HUD sprites, the gauges not at all, and during the closing slide only the gauges): the
+  bottom screen shows what it draws (unchanged, same as before the fix). The trace shows it is the game's
+  draw list, not the split.
 - Speedometer missing in later races (owner, ee4ab59): the game hides it for its race-end sequence
   (0x412a3a: ShowCounter saved at 0x4dbe38, set 0, flag 0x504ea0) and puts it back in 0x411010; the
   race setup 0x410120 clears the flag without restoring, so leaving a race before the restore kept

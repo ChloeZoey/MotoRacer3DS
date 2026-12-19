@@ -620,6 +620,7 @@ void bind_vertices(Replay &r, TLVertex *v) {
 }
 
 bool race_reset = true;   // a menu frame was presented: the next race starts a new HUD layout
+uint32_t race_frames = 0;   // race frames presented (MOTORACER_3DS_SHOT_RACE, dumps)
 bool last_present_race = false;   // the last presented frame was a race frame
 
 std::vector<Place> elem_place;
@@ -779,11 +780,26 @@ void hud_layout() {
     static Box sticky[6];
     static bool sticky_used[6];
     static std::vector<const TexData *> gauge_tex;   // the textures the gauges' sprites used this race
+    static std::vector<const TexData *> group_tex[6];   // the textures each group's sprites used this race
     if (race_reset || g::cpu_frame_presented) {
         race_reset = g::cpu_frame_presented = false;
-        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false;
+        for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false, group_tex[k].clear();
         gauge_tex.clear();
-    }   // index: column (0 left, 1 right) * 3 + row (0 top, 1 middle, 2 bottom)
+    }
+    // An in-race window (the pause menu, the race-end prompts: the game's window slots 0x4e8904..0x4e8910,
+    // which 0x4126a0 runs; non-zero while one is up) is drawn in the HUD's screen-space font while the HUD
+    // goes on: its lines slide in / out across the screen as it opens and closes, and a line passing a
+    // corner region was taken for a corner element (owner: the pause menu "briefly shows on the bottom
+    // screen" when it opens and closes). While a window is up, and for 700 ms after it went (its closing
+    // animation outlives the slot), the layout is frozen: a draw stays on the bottom screen only inside its
+    // group's box from before, with a texture that group drew before; everything else stays on top.
+    static uint64_t window_ms = 0;
+    bool window = false;
+    for (uint32_t w = 0x4e8904; w <= 0x4e8910; w += 4) window |= RD32(w) != 0;
+    const uint64_t now_ms = SDL_GetTicks();
+    if (window) window_ms = now_ms;
+    const bool frozen = window || (window_ms && now_ms - window_ms < 700);
+    // group index: column (0 left, 1 right) * 3 + row (0 top, 1 middle, 2 bottom)
     // An element merged with a message passing it (boxes touching within half a text height) is too big or
     // central and stays on the top screen whole for those frames (the gauges at the GAME OVER logo; the
     // speedometer flash in the game's windowed mode). Only the gauges (group 5) are kept: their draws
@@ -801,6 +817,19 @@ void hud_layout() {
         const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
         if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
             gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
+        if (frozen) {   // a window is up (above): each draw by itself, only inside a group's box from before
+            gi = -1;
+            for (int k = 0; k < 6 && gi < 0; k++) {
+                const Box &sb = sticky[k];
+                const std::vector<const TexData *> &gt = group_tex[k];
+                if (sticky_used[k] && c.x0 >= sb.x0 - 1 && c.x1 <= sb.x1 + 1 && c.y0 >= sb.y0 - 1 && c.y1 <= sb.y1 + 1 &&
+                    (!c.screen || std::find(gt.begin(), gt.end(), c.tex) != gt.end()))
+                    gi = k;
+            }
+        } else if (gi >= 0 && c.screen && std::find(group_tex[gi].begin(), group_tex[gi].end(), c.tex) == group_tex[gi].end()) {
+            group_tex[gi].push_back(c.tex);
+        }
+        if (gi < 0 && frozen) continue;
         if (gi < 0) {
             const Box &sb = sticky[GAUGES];
             if (!sticky_used[GAUGES] || c.x0 < sb.x0 - 1 || c.x1 > sb.x1 + 1 || c.y0 < sb.y0 - 1 || c.y1 > sb.y1 + 1) continue;
@@ -893,11 +922,23 @@ void hud_layout() {
         c.bottom = true;
         c.elem = static_cast<int>(-groups[group_of[i]].p.s - 1.f);
     }
+    // MOTORACER_3DS_HUD_TRACE=1 (dev): per race frame, every HUD draw: B / T (bottom / top), group, box
+    static const bool trace = getenv("MOTORACER_3DS_HUD_TRACE") != nullptr;
+    if (trace) {
+        char line[1024];
+        int len = snprintf(line, sizeof line, "hud trace %u:", race_frames);
+        len += snprintf(line + len, sizeof line - len, " window %d frozen %d", window, frozen);
+        for (size_t i = 0; i < n && len < 900; i++) {
+            const Cmd &c = cmds[hud[i]];
+            len += snprintf(line + len, sizeof line - len, " %c%d[%.0f,%.0f %.0fx%.0f]", c.bottom ? 'B' : 'T', group_of[i], c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0);
+        }
+        log("%s\n", line);
+    }
 }
 
 // MOTORACER_3DS_DUMP=<n>: log every command of the n-th race frame (HUD layout work).
 // MOTORACER_3DS_DUMP_EVERY=<n>: the same for every n-th presented frame, races or not (depth tuning).
-uint32_t race_frames = 0, all_frames = 0;
+uint32_t all_frames = 0;
 void dump_cmds(bool race) {
     static const long want = getenv("MOTORACER_3DS_DUMP") ? atol(getenv("MOTORACER_3DS_DUMP")) : -1;
     static const long every = getenv("MOTORACER_3DS_DUMP_EVERY") ? atol(getenv("MOTORACER_3DS_DUMP_EVERY")) : 0;
