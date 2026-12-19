@@ -88,6 +88,20 @@ GAME_HOOKS = {
     # Options load: "ScreenMode" (only the size class 0..2) has just been mapped to a mode area
     # at 0x4dc0cc. The runtime restores a remembered mode above 640x480 here.
     0x42B0A3: "game_hook_screen_mode_loaded",
+    # Options load: "FullScreen" (0x4dbff0) read and the command line's -Window / -FullScreen applied
+    # (all paths join here); the handhelds keep the game in its fullscreen mode (game_hooks.cpp).
+    0x42B15A: "game_hook_fullscreen_loaded",
+    # Play Link connection / session pages: while they wait for DirectPlay, the game goes windowed
+    # (FullScreen 0, mode switch 0x499ed0(0, 0)) so a service provider's dialogs can show, and back after.
+    # Around the test of 0x4dbff0 and its join point: the handhelds skip the switch (game_hooks.cpp).
+    0x442EF3: "game_hook_link_wait_begin",
+    0x442F17: "game_hook_link_wait_end",
+    0x44A273: "game_hook_link_wait_begin",
+    0x44A297: "game_hook_link_wait_end",
+    # Play Link connection page (2), after DirectPlayCreate: eax = strstr(provider name, "IPX"); 0 (any
+    # other provider: TCP/IP, modem and serial show Windows dialogs) -> the game goes windowed
+    # (FullScreen 0 + display re-init); the handhelds keep fullscreen (game_hooks.cpp)
+    0x486DC3: "game_hook_link_provider",
     # Options page: sprintf(label, "%d*%d", w, h) for SCREEN MODE (two call sites); the runtime
     # shows the 16:9 band size while 16/9 MODE is on.
     0x443BD9: "game_hook_mode_label",

@@ -285,6 +285,10 @@ RECOMP_HOST_DATA extern uint32_t eh_resume_va;
 /* ---------- game hooks ----------
  * Called by translated code just before specific instructions (GAME_HOOKS in translate.py). */
 void game_hook_screen_mode_loaded(void);
+void game_hook_fullscreen_loaded(void);
+void game_hook_link_provider(void);
+void game_hook_link_wait_begin(void);
+void game_hook_link_wait_end(void);
 void game_hook_mode_label(void);
 void game_hook_detail_loaded(void);
 void game_hook_bike_lod(void);

@@ -382,6 +382,56 @@ extern "C" void game_hook_screen_mode_loaded(void) {
     if (active()) reselect = true;
 }
 
+// The game's own windowed mode (option "FullScreen" = 0 at 0x4dbff0, DDSCL_NORMAL): it renders into a
+// "window" of the 640x480 desktop the runtime reports, at the client offset under the caption, and limits
+// the race mode to what fits in it (320x240: a 320x180 band). The runtime always shows the game's picture
+// in its own window, so on the handhelds, which have no windows at all, that mode is only a small,
+// shifted picture (owner, 3DS: "a small letterbox in the middle" in races, menus "scooting down"). The
+// connection page switches to it after DirectPlayCreate for every provider but IPX (TCP/IP, modem and
+// serial show Windows dialogs; 0x486dc7: FullScreen 0 + display re-init, seen in Azahar and in the
+// owner's log at "DirectPlayCreate (Local wireless)"), the session pages while they wait for DirectPlay,
+// and the option is saved to CONFIG.BPT on exit, so every later start was windowed too.
+// Handhelds: FullScreen is forced on after the options load (repairs a saved 0), and neither Play Link
+// switch happens.
+#if defined(__PSP__) || defined(__3DS__)
+constexpr uint32_t FULLSCREEN = 0x4dbff0;
+namespace {
+uint32_t link_wait_saved = 0;
+// MOTORACER_ALLOW_WINDOWED=1 (dev): the game's switch to its windowed mode is let through (the Play Link
+// pages, a saved FullScreen 0), to reproduce what the owner saw before this fix.
+bool windowed_allowed() {
+    static const bool on = getenv("MOTORACER_ALLOW_WINDOWED") != nullptr;
+    return on;
+}
+}
+extern "C" void game_hook_fullscreen_loaded(void) {
+    if (!RD32(FULLSCREEN) && !windowed_allowed()) {
+        log("display: the game's windowed mode (FullScreen 0 in its options) -> fullscreen (no windows here)\n");
+        WR32(FULLSCREEN, 1);
+    }
+}
+// 0x486dc3, test of strstr(provider, "IPX"): our provider counts as IPX, the one that needs no dialog.
+extern "C" void game_hook_link_provider(void) {
+    if (!R.eax && !windowed_allowed()) R.eax = 1;
+}
+// 0x442ef3 / 0x44a273: mov eax, [0x4dbff0]; test; je past the switch -> it reads 0 and skips it;
+// 0x442f17 / 0x44a297 (the join point): the value is back before anything else reads it.
+extern "C" void game_hook_link_wait_begin(void) {
+    if (windowed_allowed()) return;
+    link_wait_saved = RD32(FULLSCREEN);
+    WR32(FULLSCREEN, 0);
+}
+extern "C" void game_hook_link_wait_end(void) {
+    if (link_wait_saved) WR32(FULLSCREEN, link_wait_saved);
+    link_wait_saved = 0;
+}
+#else
+extern "C" void game_hook_fullscreen_loaded(void) {}
+extern "C" void game_hook_link_provider(void) {}
+extern "C" void game_hook_link_wait_begin(void) {}
+extern "C" void game_hook_link_wait_end(void) {}
+#endif
+
 // Before sprintf(label, "%d*%d", w, h) on the Options page: in 16/9 mode show the band.
 extern "C" void game_hook_mode_label(void) {
     if (!active() || !RD32(MODE_169) || RD32(D3D_OFF)) return;
