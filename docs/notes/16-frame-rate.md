@@ -298,3 +298,45 @@ grip fixed it uses one 60 fps frame. `MOTORACER_FPS_FIX=0` (dev) turns everythin
   size box: AI / track navigation).
 - Not found: smoke and dust points (likely heap). Open: alpha from the display's refresh time.
 
+
+## Replays with the fixed step (2026-12-19, owner report from a New 3DS)
+Owner: "replays after a race do not play back correctly ... the replay shows the biker smacking into
+the walls and going the wrong way, but that is not what happened during the race."
+- How the game's replays work: inputs, re-simulated. `[vtable + 0x10]` of the race (`0x4116f0`), called
+  by the race frame at `0x47d781` before the logic, resets the player's per-frame input fields
+  (`0x584405..`, bike record of `[0x4dc0fc]` + `0x31e9..`), reads the joystick (`0x411b30`), then
+  - in a race (`[0x4e9834]` = 0) records one entry (`0x4577f0`): 8 bytes at `0x558aa8 + 8 n`, the frame
+    time `0x4e980c` (top 8 bits, at most 255) | the input bits, stick X << 16 | Y; count `0x4e9838`
+    (at most `0x4fb0`), the replay clock `0x4e9814` += dt;
+  - in a replay (`[0x4e9834]` = 1) plays one (`0x4578a0`, index `0x4e983c`) into the frame time, the
+    input fields and the smoothed time `0x4dc150`; the clock `0x4120e0` leaves `0x4dc150` alone then.
+  The logic re-simulates from the grid: `0x411010` (race start and replay start, both paths) puts
+  every bike back, `srand(0)` (`0x411094`), and resets the record (`0x4577c0`) or rewinds it
+  (`0x4577e0`). The race-end gate `0x412a50` returns at once while a replay is shown (`[0x4e9830]`).
+- Cause (proven, `MOTORACER_REPLAY_LOG=1`): the fixed step's gate was at `0x47d790`, after
+  `[vtable + 0x10]`. A race recorded an entry every drawn frame with the clock's frame time (16-26 ms
+  on the 3DS) while its logic ran at 30 Hz with 33 / 34 ms; a replay played an entry every drawn frame
+  too, stepped its logic only when its recorded time had passed, so it threw away the entries of its
+  draw-only frames (their inputs) and simulated the rest with 16-20 ms steps. The race log went
+  `rec 4, 6, 8, 10, 11, 13...` (one logic step per one or two entries), the replay `play 1, 3, 4, 5, 6,
+  8...` with `ms 21, 17, 19, 16...`: different steps, different inputs, a different race from the start.
+  The desktop (same fixed step, 60+ Hz) had the same fault; the PSP (no fixed step) not this one.
+- Fix:
+  - the gate is a jump hook at `0x47d781`, before `[vtable + 0x10]`: draw-only frames neither record nor
+    play, a logic step sets the tick first, so a race records exactly its steps and their 33 / 34 ms
+    (or the variable time when the host is below 30 fps) and the replay re-runs them one for one; the
+    replay is paced by the next entry's time;
+  - runtime state the simulation reads starts over at `0x411094` (`game_hook_sim_start`, race and
+    replay): the AI level of detail's accumulated time and warm-up counts (a replay started with the
+    race's last ones: PSP and 3DS), the AI speed's fractional carry (it restarted after 500 ms without
+    an update by the wall clock, so a pause or a slow frame changed the race but not its replay; all
+    platforms), the fixed step's smoothed frame time (seeded with one tick; the replay's `0x4dc150` is
+    overwritten with it at `0x411827`, `game_hook_replay_frame_time`, so both use the same float sums).
+- Verified with `MOTORACER_REPLAY_LOG=1` (per logic step: entry number, frame time, player position, a
+  hash of every bike's position, rand()'s seed) and `MOTORACER_WARP_REPLAY=1` (dev: `MOTORACER_WARP`
+  carries the bike in replays too, from the same state): Azahar (New 3DS, AiLod on), Speed Bay, 1 lap,
+  scripted steering taps: race and replay lines bit-identical for all 1036 steps to the finish line
+  (before: different from step 2). Desktop (Linux, 60 Hz): identical for all 863 steps to the finish.
+- Not a port fault: the replay runs ~7 s past the finish (its end is a time, `0x542995`), and those
+  steps differ: in the race the game's race end (`0x412a50`, not run in replays) takes over the
+  player's bike (rand() calls start), the replay keeps applying the recorded keys.

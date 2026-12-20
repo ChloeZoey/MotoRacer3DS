@@ -26,6 +26,7 @@ constexpr uint32_t FRAME_MS = 0x4e980c, REPLAY = 0x4dc008, FROZEN = 0x4dc0b4;   
 constexpr uint32_t TRACK_SECTORS = 0x52c108, TRACK_COUNT = 0x52c10c, SECTOR = 252;   // sector +0: centre
 constexpr uint32_t MATRIX = 0xbc, LEAN_FRAME = 0x2e55, HEADING = 0x18c, FORWARD = 0x198, POSITION = 0x3c;
 constexpr uint32_t BIKE_SECTOR = 0x31c1;
+constexpr uint32_t PLAYBACK = 0x4e9834;   // 1: a replay plays
 
 struct V3 { double x, y, z; };
 float rdf(uint32_t a) { uint32_t v = RD32(a); float f; memcpy(&f, &v, 4); return f; }
@@ -88,7 +89,12 @@ void dev_warp() {
     static bool carrying = false;
     static uint32_t frames = 0, last_bike = 0;
     static V3 last_pos{};   // the bike's position after the last frame (and after our carry)
-    if (k <= 0 || RD32(REPLAY)) return;
+    // MOTORACER_WARP_REPLAY=1 (dev, replay tests): carried in replays as well, from the same state (the
+    // carry depends only on the simulation, so a replay that re-simulates the race exactly carries the same)
+    static const bool in_replay = getenv("MOTORACER_WARP_REPLAY") && *getenv("MOTORACER_WARP_REPLAY") == '1';
+    static uint32_t mode = 0xffffffff;
+    if (RD32(PLAYBACK) != mode) mode = RD32(PLAYBACK), last_bike = 0;   // a replay starts: as at a race's start
+    if (k <= 0 || (RD32(REPLAY) && !in_replay)) return;
     const uint32_t p = RD32(PLAYER);
     if (p >= 64) return;
     const uint32_t b = BIKES + BIKE_SIZE * p;

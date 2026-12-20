@@ -833,6 +833,11 @@ hardware logs, instruction-count changes by Azahar.
   are 64 bytes = two 32-byte lines). Transform: one compare for the near plane, vcvtr inline.
   Azahar: faces2 5.3 -> 4.0, faces 3.9 -> 3.0, transform 2.9 -> 1.6 ms per frame.
 - AiLod default on (as the PSP): only bikes beyond drawing range are updated less often.
+- Replays (owner, hardware: the biker rode into walls in the replay) re-simulate the race from its
+  recorded inputs and frame times; the fixed step recorded per drawn frame and replayed per logic step,
+  and the AI level of detail / AI speed carry kept the race's last state into the replay. Fixed
+  2026-12-19 for all platforms; race and replay now match step for step to the finish line (AiLod
+  stays on: its choices depend only on the simulation). 16-frame-rate.md, "Replays with the fixed step".
 - Azahar scripted race (the same run): 38.5 -> 32.1 ms per frame (26 -> 31 fps).
 - `MOTORACER_PROF` also logs `fixed step: logic X ms (max), its draw Y (max), both max Z; draw-only W`
   every 5 s: at 60 fps the logic runs on every other frame, and a logic frame must fit its step and

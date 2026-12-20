@@ -126,6 +126,12 @@ GAME_HOOKS = {
     # speedometer (0x412a3a, ShowCounter saved at 0x4dbe38) until its restore 0x411010; a race left
     # before that restore kept it hidden in every later race (game_hooks.cpp)
     0x410258: "game_hook_race_setup",
+    # Race / replay start 0x411010 (both paths), at its srand(0): the simulation starts from the grid;
+    # the runtime's own simulation state starts over too, so a replay re-simulates the race exactly
+    0x411094: "game_hook_sim_start",
+    # Replay playback 0x4116f0: the recorded frame time was just played and the smoothed frame time
+    # 0x4dc150 updated from it -> the fixed step's own smoothed time, as the race had it (fixed_step.cpp)
+    0x411827: "game_hook_replay_frame_time",
     0x412A3A: "game_hook_counter_race_end",   # (the hide, logged)
     # Player bike lean (0x469c60): [esp+0x10] is the frame-time divisor of the lean (smoothed frame
     # time, at least 20 ms with keyboard steering); the runtime keeps its 30 fps value (frame_rate.cpp).
@@ -340,9 +346,10 @@ GAME_JUMP_HOOKS = {
     # Per-frame bike loop 0x47df40: an opponent's full update (0x45d540) about to be called -> the AI
     # level of detail may skip it this frame (game_hooks.cpp)
     0x47E189: ("game_hook_ai_lod", 0x47E1BB),
-    # Race frame 0x47d660, the race is on (past the clock and the in-race windows): no 30 Hz logic step
-    # due -> straight to the draw call (fixed_step.cpp)
-    0x47D790: ("game_hook_step_gate", 0x47DA4E),
+    # Race frame 0x47d660, the race is on (past the clock, the in-race windows and the replay checks),
+    # before the replay record / playback [vtable + 0x10] (0x4116f0): no 30 Hz logic step due ->
+    # straight to the draw call (fixed_step.cpp), so a replay holds one entry per logic step
+    0x47D781: ("game_hook_step_gate", 0x47DA4E),
     # CString::FormatV 0x4c3b8b: the buffer-length estimate loop natively (native_load.cpp)
     0x4C3BB2: ("native_formatv_len", 0x4C3E79),
 }

@@ -596,10 +596,11 @@ extern "C" void game_hook_lean(void) {
 // default cap) a step is 1; above 40 fps (GOG passes -FrameRateMax60, dt 1.6) every step truncates
 // to 0: the opponents' speed stays at its start value, their gearbox in 1st and their rpm constant,
 // so their engine sound (driven by rpm, docs/notes/19-engine-sounds.md) only hums. The step is recomputed
-// with the fraction carried per bike, which makes it frame-rate independent. The carry restarts when
-// a bike was not updated for half a second (a new race, a replay, a pause), so a replay starts from
-// the same state. (Restarting it whenever the speed was at its start value 2 kept the opponents
-// stuck for seconds at 60 fps: one frame's step is at most 0.64, so it never added up there.)
+// with the fraction carried per bike, which makes it frame-rate independent. The carry starts over when
+// a race or a replay starts (game_hook_sim_start), so a replay re-simulates the race exactly. (It used to
+// start over after half a second without an update, by the clock: a pause in the race, or a slow frame,
+// then gave the replay other speeds. Restarting it whenever the speed was at its start value 2 kept the
+// opponents stuck for seconds at 60 fps: one frame's step is at most 0.64, so it never added up there.)
 constexpr uint32_t BIKES = 0x584421, BIKE_STRIDE = 0x3209, BIKE_DT = 0x581014;
 // Race setup, after the opponent count (0x542874) was chosen: MOTORACER_OPPONENTS=<0..23> (dev,
 // PSP profiling) overrides it. -NbComp<n> only applies to another start path (0x40b924).
@@ -611,17 +612,29 @@ extern "C" void game_hook_opponents(void) {
     if (env) WR32(0x542874, static_cast<uint32_t>(std::clamp(atoi(env), 0, 23)));
 }
 
+namespace { float ai_speed_carry[32]; }
+
+namespace game { void fixed_step_sim_start(); }   // fixed_step.cpp
+
+// Race / replay start (0x411010 at its srand(0), both its paths): the game puts every bike on the grid
+// and replays its recorded inputs from there. The runtime's own state that the simulation reads starts
+// over as well, else a replay starts from the race's last values and drifts apart (owner, 3DS: "the
+// replay shows the biker smacking into the walls"). docs/notes/16-frame-rate.md, "Replays".
+extern "C" void game_hook_sim_start(void) {
+    ai_lod_race_setup();
+    for (float &c : ai_speed_carry) c = 0.f;
+    game::fixed_step_sim_start();
+    static const bool trace = getenv("MOTORACER_REPLAY_LOG") != nullptr;
+    if (trace) log("sim start: %s\n", RD32(0x4e9834) == 1 ? "replay" : "race");
+}
+
 extern "C" void game_hook_ai_speed(void) {
-    static float carry[32];
-    static uint64_t seen[32];
+    float *carry = ai_speed_carry;
     uint32_t bike = R.esi;
     if (bike < BIKES || (bike - BIKES) % BIKE_STRIDE) return;
     uint32_t i = (bike - BIKES) / BIKE_STRIDE;
     if (i >= 32) return;
     int32_t old = static_cast<int32_t>(R.edi);
-    uint64_t now = SDL_GetTicks();
-    if (now - seen[i] > 500) carry[i] = 0;
-    seen[i] = now;
     uint32_t a = RD32(bike + 0x120), d = RD32(BIKE_DT);
     float accel, dt;
     memcpy(&accel, &a, 4);

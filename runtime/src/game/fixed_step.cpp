@@ -5,15 +5,23 @@
 // every frame rate. The owner's reference is the game's own 30 fps (its limiter's default; the PSP's
 // pace). Here the logic runs at exactly 30 steps a second with the frame times of a 30 fps race
 // (33 / 33 / 34 ms), whatever the display's rate, and the frames in between only draw:
-//   - jump hook 0x47d790 (the race is on: past the clock 0x4120e0, the in-race windows 0x4126a0 and the
+//   - jump hook 0x47d781 (the race is on: past the clock 0x4120e0, the in-race windows 0x4126a0 and the
 //     replay checks 0x4121e0, which still run every frame): no step due -> straight to the draw call at
-//     0x47da4e (the logic, the race-end gate 0x412a50 and the commentator 0x407420 are skipped); a step
-//     due -> the frame times become the 30 fps tick and the frame runs as the game wrote it;
+//     0x47da4e (the replay record / playback [vtable + 0x10] = 0x4116f0, the logic, the race-end gate
+//     0x412a50 and the commentator 0x407420 are skipped); a step due -> the frame times become the 30 fps
+//     tick and the frame runs as the game wrote it;
 //   - hooks 0x47da4e / 0x47da5d around the draw ([vtable + 0x20](frame time, -2)): the draw gets the
 //     real time since the last draw (in hundredths of a second, as the bike loop 0x47df40 leaves the
 //     frame time for the rest of the frame), so what it animates by time (the race-end place number,
 //     0x47b7a0) runs at real speed.
-// Replays play their recorded frame times; their steps are paced by those times.
+// Replays: 0x4116f0 records one entry per call (the frame time 0x4e980c, the player's inputs, the stick),
+// and plays one back per call in a replay (the frame time, inputs), which the logic then re-simulates.
+// It runs only in logic steps, after the gate has set the tick: a race records exactly its steps and
+// their 33 / 34 ms, and a replay steps at those recorded times. (Until 2026-12-19 the gate came after it:
+// a race recorded an entry per drawn frame with the clock's 16-17 ms, and a replay threw away the
+// entries of its draw-only frames and simulated the rest at 60 Hz: the player rode into walls.)
+// The runtime state the simulation reads starts over with the race and with the replay
+// (game_hook_sim_start): this file's smoothed frame time, the AI level of detail, the AI speed carry.
 // Interpolation (step 2; MOTORACER_INTERP=0 turns it off): the draw only reads the game's state, so each
 // draw shows it blended between the last two logic steps (one step, 33 ms, behind): listed fields of
 // the bikes and the cameras (positions, orientations, lean, rider angles, the view) are copied at every
@@ -32,12 +40,15 @@
 
 using namespace rt;
 
+uint32_t rand_seed_addr();   // native_race_c.cpp: rand()'s seed, [_getptd() + 0x14]
 namespace game { void pitch_redraw(); }   // pitch_smooth.cpp: the smoothed view again for a draw-only frame
 
 namespace {
 
 #ifndef __PSP__
 constexpr uint32_t FRAME_MS = 0x4e980c, FRAME_F = 0x4e9808, SMOOTHED = 0x4dc150, REPLAY = 0x4e9834;
+// the replay: entries of 8 bytes (dt << 24 | inputs, stick X << 16 | Y), recorded count, played count
+constexpr uint32_t REPLAY_ENTRIES = 0x558aa8, REPLAY_COUNT = 0x4e9838, REPLAY_PLAYED = 0x4e983c, REPLAY_MAX = 0x4fb0;
 constexpr double TICK_MS = 1000.0 / 30;
 
 bool enabled() {
@@ -182,12 +193,19 @@ void diff_compare(double now) {
     std::fill(dd.count.begin(), dd.count.end(), 0);
 }
 
+// The smoothed frame time 0x4dc150 of a race's logic steps (the game's own average, [0x4d0380]); the
+// clock 0x4120e0 averages every drawn frame into it. Starts at one tick with each race and each replay,
+// so a replay gets the race's values.
+void step_smoothed(uint32_t ms) {
+    if (!st.smoothed_init) st.smoothed = static_cast<float>(TICK_MS), st.smoothed_init = true;
+    st.smoothed += (static_cast<float>(ms) - st.smoothed) * 0.125f;
+    WRF32(SMOOTHED, st.smoothed);
+}
+
 void set_frame_ms(uint32_t ms) {
     WR32(FRAME_MS, ms);
     WRF32(FRAME_F, static_cast<float>(ms));
-    if (!st.smoothed_init) st.smoothed = RDF32(SMOOTHED), st.smoothed_init = true;
-    st.smoothed += (static_cast<float>(ms) - st.smoothed) * 0.125f;   // the game's own average ([0x4d0380])
-    WRF32(SMOOTHED, st.smoothed);
+    step_smoothed(ms);
 }
 // ---------- interpolation between logic steps ----------
 // Only listed fields are blended: the guest heap lives at 0x40000000, so a heap pointer also reads as a
@@ -325,7 +343,7 @@ void interp_restore() {
 
 }  // namespace
 
-// Jump hook at 0x47d790: 1 = draw only this frame (continue at 0x47da4e).
+// Jump hook at 0x47d781: 1 = draw only this frame (continue at 0x47da4e).
 extern "C" int game_hook_step_gate(void) {
 #ifndef __PSP__
     if (!enabled()) return 0;
@@ -340,8 +358,13 @@ extern "C" int game_hook_step_gate(void) {
     const double elapsed = st.last_call > 0 ? now - st.last_call : 1e9;
     st.last_call = now;
     const bool replay = RD32(REPLAY) == 1;
-    // a replay steps at its recorded frame times (the last one played stands for the next)
-    const double period = replay ? std::max(1.0, static_cast<double>(RD32(FRAME_MS))) : TICK_MS;
+    // a replay steps at its recorded frame times: the next entry's (top 8 bits of 0x558aa8 + 8 n)
+    double period = TICK_MS;
+    if (replay) {
+        const uint32_t next = RD32(REPLAY_PLAYED), count = RD32(REPLAY_COUNT);
+        const uint32_t ms = next < count && next < REPLAY_MAX ? RD32(REPLAY_ENTRIES + 8 * next) >> 24 : RD32(FRAME_MS);
+        period = std::max(1.0, static_cast<double>(ms));
+    }
     if (elapsed > 250) st.acc = period, st.drew = false;   // after loading / a pause: no catch-up burst
     else st.acc += elapsed;
     if (st.acc < period && st.drew) {
@@ -394,6 +417,19 @@ extern "C" void game_hook_draw_begin(void) {
     const double real = st.last_draw > 0 ? std::clamp(now - st.last_draw, 1.0, 200.0) : TICK_MS;
     st.last_draw = now;
     st.drew = true;
+    // MOTORACER_REPLAY_LOG=1 (dev): per logic step (at its draw) the replay state, the frame time, the
+    // player's position, a checksum of every bike's position and rand()'s seed: a race's lines and its
+    // replay's (same entry number) must be equal
+    static const bool rlog = getenv("MOTORACER_REPLAY_LOG") != nullptr;
+    if (rlog && !st.this_draw_only) {
+        const uint32_t p = BIKES + BIKE_SIZE * RD32(0x508834);
+        uint32_t sum = 0;
+        for (uint32_t b = 1, n = std::min<uint32_t>(RD32(BIKE_COUNT), 32); b <= n; b++)
+            for (uint32_t k = 0; k < 3; k++) sum = sum * 31 + RD32(BIKES + b * BIKE_SIZE + 0x30 + 4 * k);
+        log("RP %u n %u ms %u pos %.3f %.3f %.3f bikes %08x seed %08x\n", RD32(REPLAY),
+            RD32(REPLAY) == 1 ? RD32(REPLAY_PLAYED) : RD32(REPLAY_COUNT), RD32(FRAME_MS), RDF32(p + 0x30), RDF32(p + 0x34),
+            RDF32(p + 0x38), sum, RD32(rand_seed_addr()));
+    }
     static const bool interp = [] {
         const char *e = getenv("MOTORACER_INTERP");
         return !(e && *e == '0');
@@ -441,5 +477,22 @@ extern "C" void game_hook_draw_end(void) {
     }
     draw_diff_end(now_ms());
     st.this_draw_only = false;
+#endif
+}
+
+namespace game {
+// A race or a replay starts (game_hook_sim_start, game_hooks.cpp).
+void fixed_step_sim_start() {
+#ifndef __PSP__
+    st.smoothed_init = false;
+#endif
+}
+}  // namespace game
+
+// GAME_HOOK at 0x411827: a replay entry's frame time was just played (0x4e980c / 0x4e9808) and the game
+// averaged it into 0x4dc150 from that value's last state: the race's own average replaces it.
+extern "C" void game_hook_replay_frame_time(void) {
+#ifndef __PSP__
+    if (enabled()) step_smoothed(RD32(FRAME_MS));
 #endif
 }

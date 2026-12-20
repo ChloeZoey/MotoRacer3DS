@@ -18,7 +18,9 @@ test. Each run opens a game window for its duration.
 - Race end (podium, results; GitHub issue #12): `MOTORACER_WARP=<k>` (`game/dev_warp.cpp`) carries the
   player's bike along the track to k sectors before the line every lap, 10 sectors a frame
   (`MOTORACER_WARP_STEP`): the lap tracking ignores a bike put at the line in one jump. Only while
-  riding (a carried fallen rider fell from the sky for half a minute) and not in replays. Riding means
+  riding (a carried fallen rider fell from the sky for half a minute) and not in replays
+  (`MOTORACER_WARP_REPLAY=1`: in replays as well, from the same state, for race / replay comparisons with
+  `MOTORACER_REPLAY_LOG=1`, see 16-frame-rate.md). Riding means
   the bike's position changed: during the start countdown the race is frozen (`[0x4dc0b4]`) while a
   held throttle builds up the speed, and the warp carried the bike off the grid before the start (the
   countdown then looked stuck for 10+ s; fixed 2026-11-14). With the
