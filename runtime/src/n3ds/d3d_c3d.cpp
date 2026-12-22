@@ -724,6 +724,7 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
     const int chunk = g::early_chunk();   // early submission: a command list to the GPU every `chunk` draws
     int since = 0;
     for (const Cmd &c : f.cmds) {
+        if (g::cmdbuf_full()) break;   // (the rest of the frame's draws: libctru would panic on overflow)
         if (c.kind == Cmd::Clear) {
             if (!top) continue;
             C3D_ClearBits bits = static_cast<C3D_ClearBits>(((c.flags & 1) ? C3D_CLEAR_COLOR : 0) | ((c.flags & 2) ? C3D_CLEAR_DEPTH : 0));

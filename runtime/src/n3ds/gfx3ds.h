@@ -65,6 +65,9 @@ int early_chunk();
 // its VRAM block (MOTORACER_3DS_TEX_VRAM, d3d_c3d.cpp).
 void copy_to_vram(const void *src, void *dst, uint32_t size);
 bool in_frame();
+// The frame's command buffer is over 90% full (libctru panics when it overflows): the caller drops the
+// rest of the frame's draws (logged at most every 5 s). Stays true until the next frame begins.
+bool cmdbuf_full();
 // Start drawing on a screen target; `clear`: fill colour (0xRRGGBBAA) and depth first.
 void draw_on(Screen s, bool clear, uint32_t rgba = 0x000000FF, bool colour = true);   // colour false: depth only
 // An empty frame that is not shown (for flushes): the targets drawn on are not transferred.

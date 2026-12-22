@@ -103,6 +103,9 @@ uint32_t lost_wakeups = 0;                 // render thread: a queued job found 
 // of hanging the game. The render thread counts the jobs it found that way (logged with the GPU stats).
 constexpr s64 JOB_WAIT_NS = 20000000;      // 20 ms
 
+constexpr uint32_t CMDBUF_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;   // 2 MB: citro3d's one command buffer, for the whole frame
+bool cmdbuf_dropping = false;   // cmdbuf_full(): this frame's draws are dropped (reset at frame begin)
+
 uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
 
 // ---------- the GX command queue ----------
@@ -434,7 +437,7 @@ void init() {
     const GSPGPU_FramebufferFormat ff = fb565 ? GSP_RGB565_OES : GSP_BGR8_OES;
     gfxInit(ff, ff, vram_fb);
     log("3ds gfx: framebuffers %s in %s\n", fb565 ? "RGB565" : "BGR8", vram_fb ? "VRAM (MOTORACER_3DS_VRAM_FB)" : "linear memory");
-    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
+    if (!C3D_Init(CMDBUF_BYTES)) fatal("citro3d: C3D_Init failed");
     check_queue();
     hook_queue_cb();
     tl_init();
@@ -685,6 +688,7 @@ void frame_begin(bool sync, uint32_t ticket) {
     if (ticket > 0 && done() < ticket - 1) done_v.store(ticket - 1, std::memory_order_release);
     rstats.sync_wait_us += now_us() - t0;
     framing = true;
+    cmdbuf_dropping = false;
     cur_map_set = cur_eye_set = cur_texm_set = cur_eyc_set = false;
     cur_persp = -1;
     quad_cur = (quad_cur + 1) % NARENAS;
@@ -773,6 +777,41 @@ void frame_end() {
 }
 
 bool in_frame() { return framing; }
+
+// libctru's GPUCMD_Add calls svcBreak when the command buffer is full. citro3d's C3D_GetCmdBufUsage is
+// only updated at each split; libctru's gpuCmdBufSize - gpuCmdBufOffset is the room left now (words;
+// every split moves gpuCmdBuf on and shrinks gpuCmdBufSize). Above 90% the rest of the frame's draws are
+// dropped (the remaining few quads, clears and frame end fit easily in the 200 KB left).
+namespace {
+uint32_t cmdbuf_drop_frames = 0;   // since the last log line
+uint64_t cmdbuf_logged_us = 0;
+}  // namespace
+bool cmdbuf_full() {
+    if (!framing) return false;
+    if (cmdbuf_dropping) return true;
+    const float live = 1.f - static_cast<float>(gpuCmdBufSize - gpuCmdBufOffset) / (CMDBUF_BYTES / 4);
+    const float used = std::max(live, C3D_GetCmdBufUsage());
+    static const float limit = [] {   // MOTORACER_3DS_CMDBUF_LIMIT (dev): another fraction, to see the drop path
+        const char *e = getenv("MOTORACER_3DS_CMDBUF_LIMIT");
+        const float v = e ? static_cast<float>(atof(e)) : 0.9f;
+        return v > 0.f && v <= 0.9f ? v : 0.9f;
+    }();
+    if (used <= limit) return false;
+    cmdbuf_dropping = true;
+    cmdbuf_drop_frames++;
+    const uint64_t now = now_us();
+    if (!cmdbuf_logged_us || now - cmdbuf_logged_us >= 5000000) {
+        cmdbuf_logged_us = now;
+        if (in_render_thread)
+            rt::log_queued("3ds gfx: command buffer %.0f%% full: the rest of the frame's draws dropped (%u frames since the last report)\n",
+                           used * 100.f, static_cast<unsigned>(cmdbuf_drop_frames));
+        else
+            log("3ds gfx: command buffer %.0f%% full: the rest of the frame's draws dropped (%u frames since the last report)\n",
+                used * 100.f, static_cast<unsigned>(cmdbuf_drop_frames));
+        cmdbuf_drop_frames = 0;
+    }
+    return true;
+}
 
 void draw_on(Screen s, bool clear_first, uint32_t rgba, bool colour) {
     if (clear_first) {
