@@ -29,12 +29,12 @@ W=$HOME/.cache/motoracer-linktest
 CTL="python3 $HERE/scripts/3ds/azahar_ctl.py"
 GAME=${GAME_DIR:-$HOME/.local/share/MotoRacerRecomp/game}
 # Seconds after the start (Azahar, this PC): title A 40; name page: host START (keeps the saved name),
-# join RIGHT A START (adds a B: the riders differ); main menu RIGHT RIGHT A (Play Link) 64-67;
-# connection page DOWN A (Local wireless) 78-80; session page: host A (New game) 95, join A (Join,
-# once the host's game is listed) 108; lobby: join A (Validate) 121, host A (Start) 126-132; race
-# loaded about 150: both hold ZR.
-HOST_HID=${HOST_HID:-"40000 A 12000 START 12000 RIGHT 1500 RIGHT 1500 A 11000 DOWN 1500 A 15500 A 31000 A 3000 A 3000 A 21000 +ZR"}
-JOIN_HID=${JOIN_HID:-"40000 A 12000 RIGHT 500 A 500 START 11000 RIGHT 1500 RIGHT 1500 A 11000 DOWN 1500 A 28500 A 13000 A 27000 +ZR"}
+# join RIGHT A START (adds a B: the riders differ); main menu RIGHT RIGHT A (Play Link, straight to the
+# session page on the 3DS) 64-67; session page: host A (New game) 85, join A (Join: the cursor moves
+# there once the host's game is listed) 98; lobby: join A (Validate) 111, host A (Start) 120-126; race
+# loaded about 140: both hold ZR.
+HOST_HID=${HOST_HID:-"40000 A 12000 START 12000 RIGHT 1500 RIGHT 1500 A 18000 A 35000 A 3000 A 3000 A 17000 +ZR"}
+JOIN_HID=${JOIN_HID:-"40000 A 12000 RIGHT 500 A 500 START 11000 RIGHT 1500 RIGHT 1500 A 31000 A 13000 A 27000 +ZR"}
 
 mkdir -p "$(dirname "$OUT")" "$HOME/.cache/folio-test" "$W"
 exec 9>"$HOME/.cache/folio-test/emu.lock"

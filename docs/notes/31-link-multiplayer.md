@@ -238,10 +238,9 @@ session menu".
   PNG); spectacle only catches the focused window, and Azahar's own Capture Screenshot saved nothing.
 - `EVENTS="sec:who:action"`: `leave` (Leave Room: the console's wireless switched off), `pause` /
   `resume` (the console stops), `kill` (switched off). The shared emulator lock is held throughout.
-- Menu path found on the way (Azahar timings in the script header): the connection page opens in mouse
-  mode with nothing selected, so A alone does nothing there: a D-pad press first selects "Local
-  wireless" (a player would press the D-pad anyway; the other agent's change goes straight to the
-  session page).
+- Menu path (Azahar timings in the script header). Before the straight-to-the-session-page change the
+  connection page opened in mouse mode with nothing selected, so A alone did nothing there (a D-pad
+  press selected "Local wireless" first); the script now follows the direct path.
 - Result (build 934058a): host "DSI" and client "DSIB". Session page: the client lists the host's game
   and its rider within the first scan; Join: `net: joined "DSI" at 58:bd:a3:86:69:a8 as node 2`, host
   `net: node 2 joined`; both lobbies list both riders; Validate lights the client's rider; Start
@@ -257,6 +256,11 @@ session menu".
   - In all three the 10 s keep-alive did it: Azahar's NWM keeps reporting the connection (status 6 / 9,
     same bitmask) when a room member vanishes or leaves the room, so the new status checks are not
     exercised in Azahar; the mock below covers them, and on a console they should end it within 0.25 s.
+- Again after rebasing on the straight-to-the-session-page / refresh change (build bce443b + 3ef8324):
+  `play link: one provider (Local wireless) -> straight to the session page` on both, the client lists the
+  host's game 12 s after the host reached the page (it hosted 3-4 s before), its cursor goes to Join, join,
+  validate, start, 2-player race; the client killed 30 s into the race: host `net: node 2 left (timed
+  out)`, "PLAYER ABCB HAS LEFT GAME", POS 1/1, the race goes on.
 
 ### Mock UDS loopback (`scripts/3ds/uds_mock/run.sh`, desktop, seconds)
 - `link_uds.cpp` and `session.cpp` compiled unchanged for the desktop against `fake/3ds.h` (libctru's
