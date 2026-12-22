@@ -557,6 +557,16 @@ buttons; put back bindings that may have been changed by accident there.
   answered by itself after a few seconds, then RESTART / QUIT RACE (`DOWN ENTER` -> TOP 5). Restore the
   staged `game/data/bestscor.dat` from the GOG copy first, or earlier test records change what TOP 5
   shows.
+- Elements on the move stay on the top screen (owner, 2026-12-22: menu elements "on the bottom screen
+  moving away at the start of the race"). The race start's two information lines (8x8 glyphs at y 206 /
+  230, sliding left ~10 px a frame) became group 2 once past the left third (trace: `B2[...]` in race
+  frames 6-18) and grew its box (the track map shrank to make room). Now an element that overlaps one
+  of the previous frame but has fewer than half of its sprite quads equal to a previous one (place,
+  texture, the first vertex's texel coordinates: the lines move 7-11 px a frame with 8-px glyphs, so
+  places alone often coincide) stays on the top screen, unless it lies inside a group's box from before
+  (the gauges' moving parts, the blinking time). The HUD's text never moves (digits change in place).
+  Azahar trace (3 races on the 716-sector track, frames 0-2800): no group 2 at any frame; the lines
+  slide out on the top screen.
 - HUD draws are drawn at screen depth in both eyes.
 
 ### Track map on the bottom screen (2026-12-19)
@@ -573,8 +583,7 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
   `+0x30` (x, y, z); the player's index `[0x508834]`.
 - Outline: built on the game thread when the sector array, count or sector 0's centre change (a new
   track): x right / z up (the view from above), the box and turn (15-degree steps, unturned unless a
-  turn gains 10%) that show it largest — tall box 8,30..168,232 (left of the gauges, under lap / time)
-  or wide box 8,30..228,160 (above the gauges) — then the centre line simplified to within 0.3 pixel
+  turn gains 10%) that show it largest — among the free boxes the HUD groups leave (below) — then the centre line simplified to within 0.3 pixel
   (chords up to 40 px: 65-112 points per track) and drawn as a ribbon (core 1.8 px, 0.7 px fringes
   fading to alpha 0: the PICA has no line smoothing) plus a start / finish tick at sector 0. One linear
   block (vertices + indices, 270-460 vertices), flushed once; the previous track's block is freed when
@@ -595,10 +604,28 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
   hardware's). GPU: two draws of tiny triangles (a few thousand pixels): expected well under 0.1 ms.
 - Checked in Azahar: Speed Bay and five more tracks the select page reaches (668, 648, 716, 1048, 848 sectors), Speed Bay
   in Reverse mode (`MOTORACER_UNLOCK=reverse`: same sectors, the riders go the other way),
-  `MOTORACER_3DS_GARBAGE=1` (no magenta). The game's own transient start lines (group 2, "FORMAT ...",
-  a few frames) cover the map briefly.
+  `MOTORACER_3DS_GARBAGE=1` (no magenta). The race start's sliding lines no longer reach the bottom
+  screen (see the HUD notes).
+- Box (2026-12-22; owner: "Desert level's bottom screen map could be adjusted better to fit lap times").
+  It was one of two fixed boxes (tall 8,30..168,232 or wide 8,30..228,160); on the desert track (716
+  sectors here) the lap / lap-time group grows a line a lap to y 52 and the best-lap list widens the top-right
+  group to x 137 on the bottom screen, into those boxes. Now `hud_layout` hands the groups' boxes as
+  placed on the bottom screen (`hud_rects`) to `n3ds_map::snapshot`; the candidates are every rectangle
+  whose edges are the screen's (6 px margin) or a group box's (4 px gap) and that overlaps none
+  (`free_boxes`), with the top-row groups extended 16 px down (their lists grow) and the lap / time
+  group reserved before it first shows (~5 s in, after the countdown). The fit (box and turn) is the
+  largest scale over all of them. Fitted once the boxes have stayed the same for 45 race frames (the
+  groups appear over the first second), fitted again — hidden meanwhile, same wait — when a group's
+  real box reaches into the map's, or when a 15% larger fit has become free. Azahar, the 716-sector track, 3
+  laps (`MOTORACER_WARP=12 MOTORACER_LAPS=3`, exact bottom-screen shots at race frames 60-2800; two
+  runs, the same result): fit
+  at frame 45 (6,43..170,234, 0.00202 px/unit), one refit at frame 889 when the best-lap list widened
+  (6,116..170,234, 0.00159); no overlap with any group in any shot (before: 6,134..170,234 at 0.00148,
+  under the race-start lines' group 2, and the fixed boxes ran into the lap times).
 - `MOTORACER_3DS_MAP=0` turns it off. Open: hardware look (size of the dots and line on the real
-  screen) and cost; the remaining tracks of the list (dirt tracks, Fun Fair / Sea of Sand) unchecked.
+  screen) and cost; the other tracks with this fit (the select page's scripted RIGHT presses were not
+  reliable: 3 and 9 presses both reached the 716-sector track, 8 the 648-sector one, which looked
+  fine with an earlier build of this fit; Speed Bay likewise).
 
 ### Stereo 3D (reworked 2026-12-19 after the owner's first hardware run)
 - Everywhere the slider is above 0.02: races, the intro, the menus. Both eyes replay the same recording
@@ -614,6 +641,28 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
   0.0045 just in front of the bike (`MOTORACER_3D_CONV`; the bike then sits ~2.5-6 px of disparity
   behind the screen, scenery 15-18 px), menus / intro 0.012 (`MOTORACER_3D_CONV_MENU`), gamma 0.5
   (`MOTORACER_3D_GAMMA`). HUD-depth draws (sz 0 / 1/65536) stay on the screen plane.
+- Replay cameras (owner, hardware, 2026-12-22: "certain replay camera angles look very flat in 3D").
+  Replays and the attract-mode demos cut between the chase view and trackside cameras 1000-15000 units
+  from the bike (`MOTORACER_3D_CONV_LOG=1` logs the player's distance along the view axis every 10th
+  race frame: chase 460-600, trackside up to ~15600). With the fixed plane 0.0045 a trackside view put
+  everything in the far part of the curve: Azahar exact shots of the attract demo (western town and
+  canyon track), block disparity
+  7-19 px (one view 5-11 px) of the 20 at full slider. Now (`race_conv`, d3d_c3d.cpp) the plane moves
+  out when the bike is farther than the chase view: conv = 0.0045 * z / 600 (the bike keeps its chase
+  depth, ~5 px), but no farther than the depth nearer than which 3% of the frame's 3D triangle area lies
+  (`scene_near`, log buckets; a low camera's road in front of a far bike would otherwise go flat on the
+  screen plane — tried first, the measured shot had most of the picture at 0 px). Camera `[0x4dc0f8]` of
+  the table `0x5161c0` (0x238 bytes): position +0x98, view matrix +0x68 row-major, column 2 the view
+  axis (checked against the bike's measured sz in the chase view: z 503 -> sz 0.0077); the bike
+  `0x581218 + 0x3209 * [0x508834]` +0x30. Smoothed in log space (0.25 s), a camera cut (z x1.6 in a
+  frame) is taken at once. Chase and cockpit views keep 0.0045 exactly (the scene scan is skipped:
+  100-400 us of Azahar time per trackside frame). Measured, the same demo moments: 2-18 px (the
+  nearest scenery 2-4 px; the screen centre, where a trackside camera holds the bike, 10-14 px, was
+  14-16). The bike itself does not come to the screen plane when road or scenery lies between it and
+  the camera (the usual trackside view): the cap keeps that foreground out of the plane, and the
+  spread goes to the whole scene instead. Hardware: whether the trackside views now read as deep
+  enough, and the smoothing at camera moves. `MOTORACER_3D_CONV_FOLLOW=0` (dev) gives
+  the fixed plane back.
 - Flat pictures in races (CPU uploads in D3D race frames): a constant shift putting them 25% of the
   separation behind the screen (`MOTORACER_3D_FLAT`); D3D sprites at sz 0 stay on the plane.
 - Menus: one depth scheme (2026-12-19, owner on f49304e: "the sudden 3D depth change between the previous
@@ -638,13 +687,23 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
     (300 ms) from the transition's first frame (the new page under the shards) — no card snaps. The
     picture's own copy of a card shows ~2 px beside it per eye (the card's "edge"), by design;
   - 3D draws by one fixed curve 1 - (conv / sz)^1.57, never deeper than the pictures (a floor on conv / sz
-    in the vertex shader, `eyc.z`): full-screen meshes (`Cmd::page`: a draw spanning 3/4 of the picture
-    each way; looked for only after a non-race present) with conv 0.0207, which puts a page at rest
+    in the vertex shader, `eyc.z`): full-screen meshes (`Cmd::page`: a textured draw spanning 3/4 of the
+    picture each way; looked for only after a non-race present) with conv 0.0207, which puts a page at rest
     (0.0287) exactly on the pictures' depth and brings the shards forward to the screen as they fly at
     the viewer; models with a screen plane per page (`stereo_menu_model_conv`): 0.0207
     (`MOTORACER_3D_MENU_CONV`; the rider's front ~1 px behind the screen, its back ~5 px), the name page
     0.035 (`MOTORACER_3D_MENU_CONV_NAME`; the letters fly in from the pictures' depth to 1-2 px), the
     title's sweep on its picture; gamma `MOTORACER_3D_MENU_MODEL_GAMMA`;
+  - name letters "buggy and shaking again" (owner, hardware, 2026-12-22): the letters are one untextured
+    draw of 0..598 x 102..456 at rest (546-630 triangles, sz 0.0266-0.039); the page test had no
+    texture condition, and as the letters turn the draw's height crossed 360 (3/4 of 480) about every 15
+    frames: those frames took conv 0.0207 and the floor, and every letter jumped from 0-2 px to the
+    backdrop's 8 px and back. Exact shots every 3rd frame on page 15 (`MOTORACER_3DS_SHOT_PAGE=15 30 3
+    40`, dev): 11 of 40 at 8 px before, none after (0-3 px once flown in). Only textured draws are pages
+    now (the shards carry the old page's picture). The other suspects were checked and ruled out: w = 1
+    for untextured draws is still applied (`set_perspective(c.tex != nullptr)`, the letters' tex is null),
+    and the 1/16-pixel snap moves a vertex by at most 1/32 px. Mono (slider off) was never affected;
+    the desktop build was not compared (no desktop build on this machine);
   - before the first CPU-drawn menu frame (the intro's 3D scenes) the models keep the scene curve (conv
     0.012, gamma 0.5); its pictures are at 0.4 already.
   Measured (Azahar exact shots, `MOTORACER_3D_FORCE=1`, sep 20; block disparity left vs right eye over
