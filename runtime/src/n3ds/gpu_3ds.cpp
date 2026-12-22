@@ -76,8 +76,14 @@ bool frame_tex_ready = false;
 void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool rgb555) {
     g::init();
     if (!frame_tex_ready) {
+        if (!C3D_TexInit(&frame_tex, 512, 256, GPU_RGB565) || !frame_tex.data) {   // out of linear memory: not shown
+            static uint32_t failed = 0;
+            if (failed++ % 600 == 0)
+                rt::log("3ds gfx: no linear memory for the menu picture's texture (%u KB free): frame skipped (%u times)\n",
+                        static_cast<unsigned>(linearSpaceFree() >> 10), static_cast<unsigned>(failed));
+            return;
+        }
         frame_tex_ready = true;
-        C3D_TexInit(&frame_tex, 512, 256, GPU_RGB565);
         memset(frame_tex.data, 0, frame_tex.size);
         C3D_TexSetFilter(&frame_tex, GPU_NEAREST, GPU_NEAREST);
         C3D_TexSetWrap(&frame_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);

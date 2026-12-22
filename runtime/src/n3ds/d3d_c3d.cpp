@@ -468,16 +468,23 @@ Frame sync_frame;      // replayed on this thread
 
 namespace {
 
+// false: no linear memory for it (data stays null; tried again at its next use)
+bool init_upload_tex(C3D_Tex &t) {
+    if (!C3D_TexInit(&t, 512, 256, GPU_RGB565) || !t.data) {
+        t.data = nullptr;
+        return false;
+    }
+    memset(t.data, 0, t.size);   // the part outside the picture is never sampled, but keep it defined
+    GSPGPU_FlushDataCache(t.data, t.size);
+    C3D_TexSetFilter(&t, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    return true;
+}
+
 void make_upload_textures() {
     if (upload_ready) return;
     upload_ready = true;
-    for (C3D_Tex &t : upload_tex) {
-        C3D_TexInit(&t, 512, 256, GPU_RGB565);
-        memset(t.data, 0, t.size);   // the part outside the picture is never sampled, but keep it defined
-        GSPGPU_FlushDataCache(t.data, t.size);
-        C3D_TexSetFilter(&t, GPU_NEAREST, GPU_NEAREST);
-        C3D_TexSetWrap(&t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    }
+    for (C3D_Tex &t : upload_tex) init_upload_tex(t);
 }
 
 // The guest back buffer as it is now, into an upload texture, recorded as the next command.
@@ -486,6 +493,14 @@ void record_upload() {
     const int k = upload_next;
     upload_next = (upload_next + 1) % NUPLOAD;
     C3D_Tex *t = &upload_tex[k];
+    if (!t->data && !init_upload_tex(*t)) {   // out of linear memory: this CPU drawing is not shown
+        static uint32_t failed = 0;
+        if (failed++ % 600 == 0)
+            log("3ds d3d: no linear memory for an upload texture (%u KB free): CPU drawing skipped (%u times)\n",
+                static_cast<unsigned>(linearSpaceFree() >> 10), static_cast<unsigned>(failed));
+        cpu_dirty = false;
+        return;
+    }
     g::wait_done(upload_ticket[k]);
     upload_ticket[k] = ~0u;   // in use by the recording (render() sets its ticket)
     upload_recording.push_back(k);
@@ -1394,6 +1409,17 @@ uint16_t *readback = nullptr;
 void download_target() {
     render(false, false);
     if (!readback) readback = static_cast<uint16_t *>(linearAlloc(g::TOP_W * g::TOP_H * 2));
+    if (!readback) {   // out of linear memory: the guest buffer keeps what the CPU drew; the GPU's drawing still shows
+        static uint32_t failed = 0;
+        if (failed++ % 600 == 0)
+            log("3ds d3d: no linear memory for the read-back (%u KB free): skipped (%u times)\n",
+                static_cast<unsigned>(linearSpaceFree() >> 10), static_cast<unsigned>(failed));
+        g::wait_done(g::issued());
+        g::arena_reset_current();
+        rebase_batch();
+        bury(true);
+        return;
+    }
     // no dirty CPU cache line of the buffer may be written back over the transfer, and the CPU must not
     // read stale lines after it (hardware; the emulator has no caches)
     GSPGPU_FlushDataCache(readback, g::TOP_W * g::TOP_H * 2);
