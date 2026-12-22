@@ -175,10 +175,12 @@ s_stereo() {
 # the track page (page 6: Back 0, Continue 1 (Enter), arrows 2 / 3 (Left / Right keys), 4 options?, laps - / +
 # 5 / 6, TIME ATTACK 7) -> bike page (page 10: arrows 0 / 1, Start 2 (Enter), Back 3, A-T 4, M-T 5) -> race.
 # D-pad sweeps on both pages; the checks want every option reached by the cursor.
-s_practice() {
-    local sweep="DOWN 700 DOWN 700 DOWN 700 DOWN 700 UP 700 UP 700 UP 700 UP 700 UP 700 DOWN 700 DOWN 700 RIGHT 700 DOWN 700 UP 700 UP 700 LEFT 700"
+s_practice() {   # Solo -> Practice; track page: D-pad to the laps - / + / TIME ATTACK row and back to Continue;
+    # bike page: D-pad to Back / A-T / M-T, Enter on A-T (switches it; the cursor goes back to Start), Enter = Start
+    local p6="DOWN 700 DOWN 700 DOWN 700 LEFT 700 LEFT 700 RIGHT 700 RIGHT 700 UP 700 UP 700 UP 700"
+    local p10="DOWN 700 DOWN 700 DOWN 700 UP 700"
     local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT ENTER 5000 UP 800 UP 800 LEFT 800 ENTER 7000"
-    k="$k $sweep 1000 ENTER 7000 $sweep 1000 ENTER"
+    k="$k $p6 1000 ENTER 7000 $p10 1000 ENTER 3000 ENTER"
     QA_UNTIL='first Blt present \(race\)' QA_AFTER=6 run practice 200 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 \
         "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 70000 1500 200000)"
     hangcheck practice
@@ -186,7 +188,8 @@ s_practice() {
     $CK log S1 "$l" --want 'menu: page 6' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
     $CK navreach S1 "$l" 6 5,6,7         # laps - / +, TIME ATTACK
     $CK navreach S2 "$l" 10 4,5          # A-T / M-T
-    $CK note S2 MANUAL "bike page: transmission value change after A on A-T / M-T (shots in $OUT/practice.shots)"
+    $CK log S2 "$l" --want 'page 10 activated 4' --want 'first Blt present \(race\)'
+    $CK note S2 MANUAL "bike page: A-T / M-T highlight follows the switch (shots in $OUT/practice.shots)"
 }
 s_link() {   # main menu -> Play Link -> sessions (no protocol page on the 3DS) -> New game -> lobby -> chat -> back -> exit
     local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 7000 ENTER 30000"
