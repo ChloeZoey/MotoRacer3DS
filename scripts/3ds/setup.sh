@@ -79,7 +79,7 @@ ctr() {
     [ ! -d "$HERE/build/cia-tools" ] || args+=(-v "$HERE/build/cia-tools":/opt/ciatools:ro,z)
     [ "$ENGINE" != docker ] || args+=(--user "$(id -u):$(id -g)" -e HOME=/tmp)
     "$ENGINE" run "${args[@]}" -e PATH=/opt/ciatools:/opt/devkitpro/devkitARM/bin:/opt/devkitpro/tools/bin:/usr/local/bin:/usr/bin:/bin \
-        -e N3DS_MUSIC -e N3DS_CIA -e N3DS_SETTINGS -e N3DS_O3DS_MODE -e N3DS_BANNER_TRACK -e N3DS_BANNER_AT \
+        -e N3DS_MUSIC -e N3DS_CIA -e N3DS_SETTINGS -e N3DS_O3DS_MODE -e N3DS_BANNER_SOUND -e N3DS_BANNER_TRACK -e N3DS_BANNER_AT \
         motoracer3ds-build "$@"
 }
 

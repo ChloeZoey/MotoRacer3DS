@@ -11,11 +11,15 @@
 # runs it in the devkitARM container.
 # Options (environment):
 #   N3DS_O3DS_MODE=64MB|80MB|96MB   Old 3DS memory mode (default 64MB, see packaging/3ds/cia.rsf)
-#   N3DS_BANNER_TRACK=NN            CD track for the banner sound (default 02; none: silent)
-#   N3DS_BANNER_AT=<seconds>        where in the track the 3-second banner sound starts (default 8)
+#   N3DS_BANNER_SOUND=<sample>      the banner sound: a sample of the game's data/SFX.BKF, by name or
+#                                   index (default LETSGO, the announcer's "Let's go!"; the list:
+#                                   python3 -I scripts/3ds/home_assets.py sounds <game dir>);
+#                                   cd: an excerpt of a CD track instead; none: silent
+#   N3DS_BANNER_TRACK=NN            with N3DS_BANNER_SOUND=cd: the CD track (default 02)
+#   N3DS_BANNER_AT=<seconds>        with N3DS_BANNER_SOUND=cd: where in the track it starts (default 8)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -eq 3 ] || { sed -n '2,15p' "$0" >&2; exit 2; }
+[ $# -eq 3 ] || { sed -n '2,19p' "$0" >&2; exit 2; }
 build=$1 game=$2 cia=$3
 for t in makerom bannertool ffmpeg; do
     command -v $t >/dev/null 2>&1 || { echo "error: $t not found (scripts/3ds/get_cia_tools.sh)" >&2; exit 1; }
@@ -36,14 +40,30 @@ trap 'rm -rf "$work"' EXIT
 "$PY" -I "$HERE/scripts/3ds/home_assets.py" icon "$game" "$work/icon.png"
 "$PY" -I "$HERE/scripts/3ds/home_assets.py" banner "$game" "$work/banner.png"
 
-# banner sound: at most ~3 s (longer is cut by the HOME Menu), 16-bit PCM; mono 22.05 kHz keeps it small
-track=${N3DS_BANNER_TRACK:-02} at=${N3DS_BANNER_AT:-8}
-if [ "$track" != none ] && [ -f "$game/$track.wav" ]; then
-    ffmpeg -nostdin -loglevel error -y -ss "$at" -t 2.9 -i "$game/$track.wav" \
-        -af 'afade=t=in:d=0.3,afade=t=out:st=2.3:d=0.6' -ac 1 -ar 22050 -c:a pcm_s16le "$work/banner.wav"
-else
-    ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=22050:cl=mono -t 1 -c:a pcm_s16le "$work/banner.wav"
-fi
+# banner sound: at most ~3 s (longer is cut by the HOME Menu), 16-bit PCM; mono 22.05 kHz keeps it small.
+# Default: a line of the game's announcer from data/SFX.BKF (scripts/3ds/home_assets.py sound), its
+# leading silence cut. Silent when the sample or track is missing.
+sound=${N3DS_BANNER_SOUND:-LETSGO}
+silent() { ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=22050:cl=mono -t 1 -c:a pcm_s16le "$work/banner.wav"; }
+case $sound in
+none) silent ;;
+cd)
+    track=${N3DS_BANNER_TRACK:-02} at=${N3DS_BANNER_AT:-8}
+    if [ -f "$game/$track.wav" ]; then
+        ffmpeg -nostdin -loglevel error -y -ss "$at" -t 2.9 -i "$game/$track.wav" \
+            -af 'afade=t=in:d=0.3,afade=t=out:st=2.3:d=0.6' -ac 1 -ar 22050 -c:a pcm_s16le "$work/banner.wav"
+    else
+        echo "warning: no CD track $track.wav, silent banner" >&2; silent
+    fi ;;
+*)
+    if "$PY" -I "$HERE/scripts/3ds/home_assets.py" sound "$game" "$work/voice.wav" "$sound" &&
+        ffmpeg -nostdin -loglevel error -y -i "$work/voice.wav" -t 2.9 \
+            -af 'silenceremove=start_periods=1:start_threshold=-50dB,afade=t=out:st=2.6:d=0.3,apad=pad_dur=0.15' \
+            -ac 1 -ar 22050 -c:a pcm_s16le "$work/banner.wav"; then :
+    else
+        echo "warning: no banner sound \"$sound\", silent banner" >&2; silent
+    fi ;;
+esac
 
 bannertool makebanner -i "$work/banner.png" -a "$work/banner.wav" -o "$work/banner.bnr" >/dev/null
 bannertool makesmdh -s "Moto Racer" -l "Moto Racer (1997), recompiled for the Nintendo 3DS" \

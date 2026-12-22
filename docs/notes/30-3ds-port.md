@@ -52,7 +52,23 @@ nothing of the game is in the repository or a release.
   bannertool 1.2.0 (diasurgical), pinned and SHA-256 checked (`scripts/3ds/get_cia_tools.sh`, the
   same pins as the owner's Folio project; Linux x86-64 builds that run in the container's glibc 2.36).
   Unique ID `0xF7D4C` (title ID `000400000F7D4C00`). Banner: the game icon on a dark band (256x128)
-  and a 2.9 s excerpt of CD track 02 (mono 22.05 kHz), both made from the player's files.
+  and a voice line of the announcer, both made from the player's files at build time (never committed).
+- Banner sound: `home_assets.py sound` takes a sample out of `data/SFX.BKF` (250 RIFF WAVs: u32 count,
+  44-byte entries of name[36] + offset + size; a file starting with `r` has its 0x24-byte header, its
+  8-byte data chunk header and its PCM each scrambled, byte i lowered by `((0xF8 - i) << 2) & 0xFF`;
+  the game's reader is `0x440d30`, the unscrambling `0x440d00`). cia.sh cuts its leading silence,
+  resamples it to 22.05 kHz mono 16-bit, at most 2.9 s, and bannertool makes the CWAV (PCM16). Default
+  `16_BITS\VOICES\MENU\LETSGO.WAV` ("Let's go!", 1.32 s; 1.16 s in the banner): picked by name and
+  envelope (two syllable bursts with a decaying tail), not by ear. `N3DS_BANNER_SOUND=<name|index>`
+  picks another (16-bit copy first), `cd` the old CD-track excerpt, `none` silence; a missing sample
+  gives a silent banner with a warning. Candidates (16-bit, 11025 Hz unless said):
+  `GO` (58, 0.89 s, the start call), `LETSGO` (14), `YEEHAAA` (80, 2.69 s), `YEAAH` (82, 1.16 s),
+  `YEEES` (81, 1.47 s), `WELLDONE` (83, 1.15 s), `WOUAOU` (84, 0.86 s), `RACECMPL` (67, 1.32 s),
+  `PLAYSOLO` (11), `SELERACE` (9), `CNGRATIM` (16, 3.06 s, cut at 2.9), `MENU\TITLE` (5, 22050 Hz,
+  1.70 s: the title-screen sound, two bursts, maybe "Moto Racer" or an effect, not checked).
+  Checked: the CWAV in the built .cia's ExeFS banner (CBMD at 0x84) is PCM16 22050 Hz, 25512 samples,
+  and holds the same PCM as the converted WAV. Not checked: hearing it on the HOME Menu (Azahar shows
+  the HOME Menu only with the system files; the owner's 3DS is the test).
   The ELF is stripped first (RelWithDebInfo); the .cia is ~2.8 MB. No RomFS.
 
 ## Memory: .3dsx vs .cia

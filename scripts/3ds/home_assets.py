@@ -1,17 +1,28 @@
-"""3DS HOME Menu images made from the player's own game files (nothing of the game is in the repository).
+r"""3DS HOME Menu icon, banner and banner sound made from the player's own game files (nothing of the
+game is in the repository).
 
     python -I scripts/3ds/home_assets.py icon   <game dir> <out.png>    48x48 icon (the SMDH of the .3dsx / .cia)
     python -I scripts/3ds/home_assets.py banner <game dir> <out.png>    256x128 banner (the .cia's 3D banner)
+    python -I scripts/3ds/home_assets.py sound  <game dir> <out.wav> [sample]
+                                                     a voice line of the game's announcer, as a WAV
+    python -I scripts/3ds/home_assets.py sounds <game dir>              lists the samples of data/SFX.BKF
 
-The source is the GOG installer's game icon (goggame-*.ico has a 256 px image; Motoracer.ico, the
-game's own, stops at 48 px). Exits with status 2 when the game folder has no icon: the caller then
-builds without one (the 3DS shows a default icon).
+The pictures come from the GOG installer's game icon (goggame-*.ico has a 256 px image; Motoracer.ico,
+the game's own, stops at 48 px). The sound is a sample of the game's sound bank data/SFX.BKF, as the
+game stored it (see bkf_samples); [sample] is its index in the bank or its name (LETSGO, VOICES\GO,
+16_BITS\VOICES\MENU\LETSGO.WAV, ...; the 16-bit copy is preferred), default DEFAULT_SOUND.
+Exits with status 2 when the game folder has no icon / no such sample: the caller then builds without
+it (the 3DS shows a default icon; the banner stays silent).
 """
 import glob
 import os
+import struct
 import sys
 
 from PIL import Image, ImageDraw
+
+# "Let's go!" (1.3 s, 11025 Hz 16-bit mono), the announcer's line when a race is chosen
+DEFAULT_SOUND = r'16_BITS\VOICES\MENU\LETSGO.WAV'
 
 
 def game_icon(game_dir):
@@ -59,7 +70,93 @@ def make_banner(src):
     return band.convert('RGB')
 
 
+# --- sound bank ---------------------------------------------------------------------------------------
+# data/SFX.BKF: u32 count, then count entries of 44 bytes (36-byte name, NUL-terminated; u32 offset;
+# u32 size), then the files. Each file is a RIFF WAV (a 0x24-byte RIFF/WAVE/fmt header, the rest of the
+# fmt chunk, an 8-byte "data" chunk header, the PCM) whose header, data chunk header and PCM are each
+# scrambled when the file's first byte is 'r': byte i (counted from the start of that piece) was
+# lowered by ((0xF8 - i) << 2) & 0xFF. The game's WAV reader (0x440d30, unscrambling in 0x440d00)
+# reads only those three pieces; the PCM keeps its fmt (11025 / 16000 / 22050 Hz, 8 or 16-bit, mono).
+
+def _unscramble(b):
+    return bytes((x + (((0xF8 - i) << 2) & 0xFF)) & 0xFF for i, x in enumerate(b))
+
+
+def bkf_samples(game_dir):
+    """[(index, name, rate, bits, channels, seconds, fetch)] of data/SFX.BKF; fetch() -> a plain WAV."""
+    path = os.path.join(game_dir, 'data', 'SFX.BKF')
+    if not os.path.isfile(path):
+        return []
+    with open(path, 'rb') as f:
+        bank = f.read()
+    out = []
+    count = struct.unpack_from('<I', bank, 0)[0]
+    for k in range(count):
+        o = 4 + 44 * k
+        if o + 44 > len(bank):
+            break
+        name = bank[o:o + 36].split(b'\0')[0].decode('latin-1')
+        off, size = struct.unpack_from('<II', bank, o + 36)
+        e = bank[off:off + size]
+        if len(e) < 0x2C:
+            continue
+        scrambled = e[0] == 0x72
+        fix = _unscramble if scrambled else (lambda b: b)
+        head = fix(e[:0x24])
+        if head[:4] != b'RIFF' or head[8:16] != b'WAVEfmt ':
+            continue
+        fmt_size = struct.unpack_from('<I', head, 0x10)[0]
+        p = 0x14 + fmt_size
+        chunk = fix(e[p:p + 8])
+        if chunk[:4] != b'data':
+            continue
+        data_size = struct.unpack_from('<I', chunk, 4)[0]
+        channels, rate = struct.unpack_from('<HI', head, 0x16)
+        bits = struct.unpack_from('<H', head, 0x22)[0]
+        if not rate or not channels or not bits:
+            continue
+        secs = data_size / (rate * channels * bits / 8)
+
+        def fetch(e=e, fix=fix, p=p, data_size=data_size, channels=channels, rate=rate, bits=bits):
+            pcm = fix(e[p + 8:p + 8 + data_size])
+            align = channels * bits // 8
+            fmt = struct.pack('<HHIIHH', 1, channels, rate, rate * align, align, bits)
+            return (b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt ' + struct.pack('<I', 16) + fmt +
+                    b'data' + struct.pack('<I', len(pcm)) + pcm)
+        out.append((k, name, rate, bits, channels, secs, fetch))
+    return out
+
+
+def find_sample(samples, choice):
+    """The sample named or numbered by choice (16-bit copy first), or None."""
+    choice = choice.strip()
+    if choice.isdigit():
+        return next((s for s in samples if s[0] == int(choice)), None)
+    want = choice.upper().replace('/', '\\')
+    if not want.endswith('.WAV'):
+        want += '.WAV'
+    hits = [s for s in samples if s[1].upper() == want or s[1].upper().endswith('\\' + want)]
+    hits.sort(key=lambda s: (s[3] != 16, s[0]))
+    return hits[0] if hits else None
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == 'sounds':
+        for k, name, rate, bits, ch, secs, _ in bkf_samples(sys.argv[2]):
+            print(f'{k:4d}  {name:36s} {rate:5d} Hz {bits:2d}-bit {ch} ch {secs:5.2f} s')
+        return
+    if len(sys.argv) in (4, 5) and sys.argv[1] == 'sound':
+        game_dir, out = sys.argv[2:4]
+        choice = sys.argv[4] if len(sys.argv) == 5 and sys.argv[4] else DEFAULT_SOUND
+        hit = find_sample(bkf_samples(game_dir), choice)
+        if hit is None:
+            print(f'home_assets: no sample "{choice}" in {game_dir}/data/SFX.BKF', file=sys.stderr)
+            sys.exit(2)
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+        with open(out, 'wb') as f:
+            f.write(hit[6]())
+        print(f'banner sound: {hit[0]} {hit[1]} ({hit[5]:.2f} s, {hit[2]} Hz {hit[3]}-bit)')
+        return
     if len(sys.argv) != 4 or sys.argv[1] not in ('icon', 'banner'):
         sys.exit(__doc__)
     kind, game_dir, out = sys.argv[1:]
