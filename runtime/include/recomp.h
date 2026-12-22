@@ -309,6 +309,9 @@ void game_hook_options_button_nav(void);
 void game_hook_main_menu_init(void);
 void game_hook_main_menu_button_nav(void);
 void game_hook_link_menu_nav(void);
+void game_hook_main_menu_page(void);   /* menu_nav.cpp: 3DS, Link -> the session page */
+void game_hook_session_back(void);     /* menu_nav.cpp: 3DS, the session page back -> main menu */
+void game_hook_menu_hints(void);       /* menu_nav.cpp: select race / bike / sessions: links, page buttons */
 void game_hook_ai_speed(void);
 void game_hook_wall_hit(void);
 void game_hook_player_wall(void);

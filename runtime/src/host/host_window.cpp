@@ -593,6 +593,9 @@ void controller_event(const SDL_Event &e) {
         case SDL_GAMEPAD_BUTTON_SOUTH: nav(VK_RETURN_, down); break;
         case SDL_GAMEPAD_BUTTON_EAST: back_button(down, false); break;
         case SDL_GAMEPAD_BUTTON_START: back_button(down, true); break;
+        case SDL_GAMEPAD_BUTTON_WEST: if (down) game::menu_button('X'); break;   // page buttons (menu_nav.cpp)
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: if (down) game::menu_button('L'); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: if (down) game::menu_button('R'); break;
         default: break;
         }
     } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&

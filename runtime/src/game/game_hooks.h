@@ -21,6 +21,7 @@ int menu_page();                // the page manager's current page (-1 before it
 bool lobby_chat_available();    // menu_nav.cpp: the Play Link lobby (page 8) can take a chat line
 void lobby_chat_send(const std::string &text);   // ... typed in for the player (printable ASCII)
 void menu_tick();               // menu_nav.cpp: once per frame (MOTORACER_MENU_DUMP, dev)
+bool menu_button(char b);       // menu_nav.cpp: X / L / R in the menus (page buttons: refresh, laps, toggles); true = used
 int preferred_frame_width();    // width of the remembered SCREEN MODE (0 if none yet)
 bool mode_169_live();           // the live 16/9 flag 0x4dc0d4 (0 in the 640x480 menus)
 }

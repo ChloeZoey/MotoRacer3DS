@@ -229,6 +229,34 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   -> "MOTO"; D-pad to ↵, A -> main menu (page 3). Second run: B x4 (the 4th on an empty name does
   nothing), A on B, A on C, Start -> "BC", page 3. Third: Y with `MOTORACER_SWKBD_TEXT=Hello` -> "HELLO",
   Enter, page 3 (unchanged).
+- Menus with the pad (2026-12-22, owner: "practice mode options are not able to be interacted with",
+  "auto and manual transmission are unable to be switched on bike selection screen"). Survey: every page
+  the pad reaches (desktop build, `MOTORACER_MENU_DUMP=1`, each page's last item list checked for items
+  that no D-pad link or pad key (Esc, Enter, arrows) reaches): main menu 3, select mode 26 / 5, select
+  race 6 (Practice, Single Race and Championship variants), TOP 5 9, choose bike 10, Options 11 and the
+  Recomp page, controls 12, name 15, title 14, Play Link 7 / 8. Unreachable: select race's laps − / +
+  (items with the shortcuts numpad − / +, all links to Continue) and TIME ATTACK (Practice; no links),
+  choose bike's A-T / M-T (items 4 / 5, no links; [0x4dc0a0] = 1 automatic). Everything else was
+  reachable (the Options / main menu / Link fixes of earlier). Not surveyed with a dump: the pages after
+  a race (results, REPLAY prompt, TOP 5 entry; their keys were checked by earlier work) and the
+  championship's standings / unlock pages (a full championship by script did not finish here).
+  On both pages Left / Right are the shortcuts of the big track / bike arrows, so the new links are
+  vertical into a row of their own (`menu_nav.cpp`, `game_hook_menu_hints` at 0x448ac6 / 0x44f5af, in
+  the page frame after its items are registered and before the present that handles the keys): select
+  race Continue ↕ Top 5 ↕ Back, Down from Back -> TIME ATTACK (+ without it), in the row − ↔ + ↔ TIME
+  ATTACK, Right from the last -> Top 5, Up -> Back; choose bike Down from Back -> A-T ↕ M-T, Right ->
+  Start / Back. While the cursor is in that row the arrows' shortcut keys are removed, so Left / Right
+  move the cursor (the bike page registers its items only at open / a transmission change: the keys
+  are put back when the cursor leaves). Buttons (`game::menu_button`, `host_window.cpp`, every
+  platform's pad): L / R laps − / +, X TIME ATTACK; X on the bike page switches A-T / M-T; each clicks
+  the game's own item. 3DS: the buttons are written in the page's header (right of the logo), e.g.
+  "L/R: LAPS  X: TIME ATTACK", "X: AUTOMATIC / MANUAL", "X: REFRESH" on the Play Link games
+  page.
+  The game opens every page with no cursor and the first D-pad press put it on item 0, which is Back on
+  most pages (Back + A left the page: an easy way to "not be able to interact"). On pad-only hosts (3DS,
+  PSP) a page whose item 0 is Back (Escape) or the left arrow (choose bike) opens with the cursor on the item Enter clicks (Continue,
+  Start) or else the top of Back's up links (select mode: Single Race; championship select race:
+  Continue) (`default_cursor`, menu_tick).
 - Play Link (local wireless, 31-link-multiplayer.md): the session page and the lobby were mouse-only.
   The runtime gives their items D-pad links laid out as on screen (`menu_nav.cpp`, the game's own key
   handler moves the highlight, A clicks); Y in the lobby opens the software keyboard for a chat line

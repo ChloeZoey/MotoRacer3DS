@@ -166,7 +166,19 @@ GAME_HOOKS = {
     # Play Link session page (7, per frame 0x449680) and lobby (8): every item is registered, just
     # before the hover hit test 0x40c0c0; the runtime gives them D-pad / arrow links laid out as on
     # screen (menu_nav.cpp, docs/notes/31-link-multiplayer.md).
+    # 3DS, one provider: the main menu's Link opens the session page directly (its page change, [esp] = 2),
+    # and the session page's ways back to the connection page (Back, failed EnumSessions) lead to the main
+    # menu (menu_nav.cpp)
+    0x442E4C: "game_hook_main_menu_page",
+    0x449DB8: "game_hook_session_back",
+    0x4497A3: "game_hook_session_back",
+    0x449F5F: "game_hook_session_back",
     0x449BBA: "game_hook_link_menu_nav",
+    # 3DS: the page buttons (X / L / R) shown in the header of select race / choose bike / sessions, before
+    # each page reads its activated item (menu_nav.cpp)
+    0x448AC6: "game_hook_menu_hints",
+    0x44F5AF: "game_hook_menu_hints",
+    0x449D86: "game_hook_menu_hints",
     0x44B796: "game_hook_link_menu_nav",
     # AI bike speed integration (0x467930, bikes with +8 = 0): eax = old speed + trunc(accel * dt *
     # 0.01) about to be stored; the runtime carries the fraction so it works above ~40 fps.

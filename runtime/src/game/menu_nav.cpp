@@ -27,6 +27,7 @@
 
 #include "runtime.h"
 #include "game/game_hooks.h"
+#include "platform/platform.h"
 
 using namespace rt;
 
@@ -234,7 +235,236 @@ extern "C" void game_hook_link_menu_nav(void) {
     }
 }
 
+// ---------- 3DS: Play Link opens the session page directly ----------
+// The connection page (2: per frame 0x486a60, init 0x486860) lists DirectPlay's service providers; the
+// 3DS has one, "Local wireless", so the page only asked for a pointless A. Choosing Link in the main menu
+// (0x442e4c: the page change, [esp] = 2) now does what that page does when its only entry is chosen:
+// its set-up (0x486860: releases an old DirectPlay object, enumerates the providers once), DirectPlayCreate
+// for provider 0 (0x4542c0(entry 0x5f5ac8, &[0x4dc104]); the windowed-mode switch there is skipped on the
+// handhelds anyway), [0x4dbcf8] = 1, and goes to the session page (7) instead. With no provider or a
+// failure the connection page opens as before. The session page's ways back to it (Back 0x449db8, a
+// failed EnumSessions 0x4497a3 / 0x449f5f) go to the main menu (3) instead, releasing the DirectPlay
+// object as the connection page's set-up would have.
+#ifdef __3DS__
+namespace {
+constexpr uint32_t DPLAY = 0x4dc104, PROVIDERS = 0x4f1274, PROVIDER0 = 0x5f5ac8;
+}
+extern "C" void game_hook_main_menu_page(void) {
+    if (RD32(R.esp) != 2 || game::menu_page() != 3) return;
+    const uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
+    guest_call_stdcall(0x486860, {});   // the connection page's set-up
+    bool ok = false;
+    if (static_cast<int32_t>(RD32(PROVIDERS)) == 1) ok = guest_call_stdcall(0x4542c0, {PROVIDER0, DPLAY}) == 0;
+    R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
+    R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
+    if (ok) {
+        WR32(0x4dbcf8, 1);
+        WR32(R.esp, kSessionPage);
+        log("play link: one provider (%s) -> straight to the session page\n", host_ptr(PROVIDER0 + 0x10));
+    } else {
+        log("play link: %d providers / DirectPlayCreate failed -> the connection page\n", static_cast<int32_t>(RD32(PROVIDERS)));
+    }
+}
+extern "C" void game_hook_session_back(void) {
+    if (RD32(R.esp) != 2) return;
+    const uint32_t dp = RD32(DPLAY);
+    if (dp) {
+        const uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
+        guest_call_stdcall(RD32(RD32(dp) + 8), {dp});   // Release
+        R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
+        R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
+        WR32(DPLAY, 0);
+    }
+    WR32(0x4dbcf8, 0);
+    WR32(R.esp, 3);
+    log("play link: session page -> main menu\n");
+}
+#else
+extern "C" void game_hook_main_menu_page(void) {}
+extern "C" void game_hook_session_back(void) {}
+#endif
+
+// ---------- the race set-up and bike pages with the pad (all platforms; owner, 3DS) ----------
+// Select race (page 6, per frame 0x448110; Practice / Single race) has a laps counter with - / + buttons
+// (items registered with the shortcut keys numpad - / + and links that all point at Continue) and, in
+// Practice, the TIME ATTACK toggle (no links): no pad could reach them. Choose bike (page 10, 0x44ed30)
+// has the transmission buttons A-T (item 4, automatic: [0x4dc0a0] = 1) and M-T (item 5) without links.
+// On both pages Left / Right are the shortcut keys of the big track / bike arrows (they change the track /
+// bike from anywhere), so these items get vertical links into a row of their own:
+//   select race: Continue - Top 5 - Back, Down from Back -> TIME ATTACK (or +), and in that row Left /
+//   Right go - <-> + <-> TIME ATTACK, Right from the last -> Top 5, Up -> Back;
+//   choose bike: Down from Back -> A-T, A-T <-> M-T up / down, Right -> Start / Back.
+// While the cursor is in such a row the arrows' shortcuts are taken off (put back when it leaves), so
+// Left / Right move the cursor there. Buttons (menu_button): L / R = laps - / +, X = TIME ATTACK on the
+// select race page, X = switch A-T / M-T on the bike page (each clicks the game's own item). The 3DS
+// shows these buttons in the header (game_hook_menu_hints).
+// A page also opens with a cursor on the pad-only hosts (default_cursor): the game opens every page with
+// none, and the first D-pad press then put it on item 0, which on most pages is Back (A then left the page).
+namespace {
+constexpr uint32_t SPR_LEFT = 0x5048e8, SPR_RIGHT = 0x5048f0, SPR_BACK = 0x5049c4, SPR_CONTINUE = 0x5049b4;
+constexpr uint32_t SPR_TOP5 = 0x5049d8, SPR_START = 0x5049b0, SPR_TA_A = 0x504b30, SPR_TA_B = 0x504b34;
+constexpr uint32_t VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_SUBTRACT = 0x6d, VK_ADD = 0x6b, VK_ESCAPE = 0x1b, VK_RETURN = 0x0d;
+constexpr uint32_t AUTOMATIC = 0x4dc0a0;
+constexpr int kSelectRacePage = 6, kBikePage = 10;
+
+int find_key(const Item *items, int n, uint32_t key) {
+    for (int i = 0; i < n; i++)
+        if (items[i].usable && items[i].shortcut == key) return i;
+    return -1;
+}
+void set_nav(uint32_t menu, int i, int up, int down, int right, int left) {
+    auto b = [](int v) { return v < 0 ? NONE : static_cast<uint32_t>(v); };
+    WR32(item_base(menu, i) + 0x84, b(up) << 24 | b(down) << 16 | b(right) << 8 | b(left));
+}
+int nav_of(const Item &it, int dir) {   // 0 up, 1 down, 2 right, 3 left
+    const uint32_t v = (it.nav >> (24 - 8 * dir)) & 0xff;
+    return v == NONE ? -1 : static_cast<int>(v);
+}
+// the arrows' shortcut keys off (cursor in a row of ours) or back on
+void arrow_keys(uint32_t menu, const Item *items, int n, bool on) {
+    const int l = find_sprite(items, n, SPR_LEFT), r = find_sprite(items, n, SPR_RIGHT);
+    if (l >= 0) WR32(item_base(menu, l) + 0x54, on ? VK_LEFT : 0xffffffffu);
+    if (r >= 0) WR32(item_base(menu, r) + 0x54, on ? VK_RIGHT : 0xffffffffu);
+}
+
+struct Page6 { int back, cont, top5, minus, plus, ta; };
+Page6 page6(const Item *items, int n) {
+    Page6 p{find_sprite(items, n, SPR_BACK), find_sprite(items, n, SPR_CONTINUE), find_sprite(items, n, SPR_TOP5),
+            find_key(items, n, VK_SUBTRACT), find_key(items, n, VK_ADD), find_sprite(items, n, SPR_TA_A)};
+    if (p.ta < 0) p.ta = find_sprite(items, n, SPR_TA_B);
+    return p;
+}
+bool bike_page_ok(const Item *items, int n) {
+    return n == 6 && find_sprite(items, n, SPR_START) == 2 && find_sprite(items, n, SPR_BACK) == 3;
+}
+
+void select_race_links(uint32_t menu, const Item *items, int n) {
+    const Page6 p = page6(items, n);
+    if (p.back < 0 || p.minus < 0 || p.plus < 0) return;   // (the championship's page has no laps)
+    int row[3], k = 0;
+    row[k++] = p.minus, row[k++] = p.plus;
+    if (p.ta >= 0) row[k++] = p.ta;
+    const int right_end = p.top5 >= 0 ? p.top5 : p.back;
+    bool in_row = false;
+    const int cursor = static_cast<int32_t>(RD32(menu + CURSOR));
+    for (int i = 0; i < k; i++) {
+        set_nav(menu, row[i], p.back, -1, i + 1 < k ? row[i + 1] : right_end, i ? row[i - 1] : -1);
+        if (cursor == row[i]) in_row = true;
+    }
+    const Item &b = items[p.back];
+    set_nav(menu, p.back, nav_of(b, 0), row[k - 1], nav_of(b, 2), nav_of(b, 3));
+    if (in_row && !RD32(menu + MOUSE_MODE)) arrow_keys(menu, items, n, false);   // (registered again every frame)
+}
+
+void bike_links(uint32_t menu, const Item *items, int n) {
+    if (!bike_page_ok(items, n)) return;
+    constexpr int start = 2, back = 3, at = 4, mt = 5;
+    set_nav(menu, at, -1, mt, start, -1);
+    set_nav(menu, mt, at, -1, back, -1);
+    set_nav(menu, back, nav_of(items[back], 0), at, nav_of(items[back], 2), nav_of(items[back], 3));
+    const int cursor = static_cast<int32_t>(RD32(menu + CURSOR));
+    // this page registers its items only when it opens and at a transmission change: the keys are put back here
+    arrow_keys(menu, items, n, !((cursor == at || cursor == mt) && !RD32(menu + MOUSE_MODE)));
+}
+
+// The first item to put the cursor on when a page opens whose item 0 is Back (Escape) or the left arrow
+// (choose bike): the one Enter clicks, else the top of the up links from item 0, else none.
+int default_item(const Item *items, int n) {
+    if (n <= 1 || !items[0].usable || (items[0].shortcut != VK_ESCAPE && items[0].shortcut != VK_LEFT)) return -1;
+    const int enter = find_key(items, n, VK_RETURN);
+    if (enter > 0) return enter;
+    int i = 0;
+    for (int step = 0; step < 8; step++) {
+        const int up = nav_of(items[i], 0);
+        if (up < 0 || up >= n || !items[up].usable || up == i) break;
+        i = up;
+    }
+    return i > 0 ? i : -1;
+}
+
+void default_cursor(uint32_t menu, int page, const Item *items, int n) {
+    static int last_page = -1;
+    static bool pending = false;
+    if (page != last_page) last_page = page, pending = true;
+    if (!pending || n <= 0) return;
+    pending = false;
+    if (page == kSessionPage || page == kLobbyPage || !plat::host().info.pad_only()) return;
+    if (static_cast<int32_t>(RD32(menu + CURSOR)) != -1) return;
+    const int want = default_item(items, n);
+    if (want < 0) return;
+    WR32(menu + MOUSE_MODE, 0);
+    WR32(menu + CURSOR, static_cast<uint32_t>(want));
+}
+}  // namespace
+
+// Called in each page's frame before it reads its activated item (0x448ac6 select race, 0x44f5af choose
+// bike, 0x449d86 sessions): after the page registered its items (select race does so every frame) and
+// before the frame's present, where the window messages (the pad's keys) are handled, so the links above
+// are the ones the keys follow. 3DS: also the page buttons, written in the header's black band right of
+// the "Moto Racer" logo (free on these pages) with the game's own menu font; the page's pictures are
+// drawn by then, so nothing covers them.
+extern "C" void game_hook_menu_hints(void) {
+    const uint32_t menu = RD32(MENU);
+    if (!menu) return;
+    const int page = game::menu_page();
+    int n = static_cast<int>(RD32(menu + COUNT));
+    if (n <= 0) return;
+    if (n > 32) n = 32;
+    Item items[32];
+    for (int i = 0; i < n; i++) items[i] = read_item(menu, i);
+    if (page == kSelectRacePage) select_race_links(menu, items, n);
+    if (page == kBikePage) bike_links(menu, items, n);
+    if (static const bool dbg = getenv("MOTORACER_MENU_DUMP") != nullptr; dbg && static_cast<int32_t>(RD32(menu + ACTIVATED)) != -1)
+        log("menu: page %d activated %d (d48 %u, 504e84 %u, 53f78c %d)\n", page, static_cast<int32_t>(RD32(menu + ACTIVATED)),
+            RD32(menu + 0xd48), RD32(0x504e84), static_cast<int32_t>(RD32(0x53f78c)));
+#ifdef __3DS__
+    std::string hint;
+    if (page == kSelectRacePage) {
+        const Page6 p = page6(items, n);
+        if (p.minus >= 0 && p.plus >= 0) hint = p.ta >= 0 ? "L/R: LAPS  X: TIME ATTACK" : "L/R: LAPS";
+    } else if (page == kBikePage) {
+        if (bike_page_ok(items, n)) hint = "X: AUTOMATIC / MANUAL";
+    }
+    if (hint.empty()) return;
+    static uint32_t text = 0;
+    if (!text) text = heap_alloc(64, true);
+    for (size_t i = 0; i < hint.size() && i < 63; i++) WR8(text + static_cast<uint32_t>(i), static_cast<uint8_t>(hint[i]));
+    WR8(text + static_cast<uint32_t>(std::min<size_t>(hint.size(), 63)), 0);
+    const uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
+    const uint32_t font = guest_call_stdcall(0x4903d0, {0xc, 0});   // the menus' font (as the Options rows)
+    guest_call_thiscall(RD32(RD32(font)), font, {0x4f0dd4, 0x4f0dd4});   // its normal colour
+    // ~9.7 px a character, right-aligned before x 572 (the header clips there; the logo ends near 310)
+    const uint32_t x = 570 - 10 * static_cast<uint32_t>(hint.size());
+    guest_call_thiscall(0x493ee0, font, {text, x, 16, 0, 0, 0, 0, 0});
+    R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
+    R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
+#endif
+}
+
 namespace game {
+// X / L / R in the menus (host_window.cpp): page buttons. True when the page used it.
+bool menu_button(char b) {
+    const uint32_t menu = RD32(MENU);
+    if (!menu) return false;
+    const int page = menu_page();
+    int n = static_cast<int>(RD32(menu + COUNT));
+    if (n <= 0 || page != kSelectRacePage && page != kBikePage) return false;
+    if (n > 32) n = 32;
+    Item items[32];
+    for (int i = 0; i < n; i++) items[i] = read_item(menu, i);
+    int click = -1;
+    if (page == kSelectRacePage) {
+        const Page6 p = page6(items, n);
+        click = b == 'X' ? p.ta : b == 'L' ? p.minus : b == 'R' ? p.plus : -1;
+    } else if (b == 'X' && bike_page_ok(items, n)) {
+        click = RD32(AUTOMATIC) ? 5 : 4;   // the other one
+    }
+    if (click < 0) return false;
+    log("menu: page %d button %c -> item %d\n", page, b, click);
+    WR32(menu + ACTIVATED, static_cast<uint32_t>(click));
+    return true;
+}
+
 bool lobby_chat_available() { return menu_page() == kLobbyPage && RD32(0x50dbdc) && chat_pending.empty(); }
 
 void lobby_chat_send(const std::string &text) {
@@ -251,10 +481,18 @@ void lobby_chat_send(const std::string &text) {
 // Once per presented frame. MOTORACER_MENU_DUMP=1 (dev) logs the menu's items whenever they change,
 // and the cursor.
 void menu_tick() {
-    static const bool on = getenv("MOTORACER_MENU_DUMP") != nullptr;
-    if (!on) return;
     const uint32_t menu = RD32(MENU);
     if (!menu) return;
+    {   // after the page's frame registered its items, before the next keys are handled (window procedure)
+        const int page = menu_page();
+        int n = static_cast<int>(RD32(menu + COUNT));
+        if (n > 32) n = 32;
+        Item items[32];
+        for (int i = 0; i < n; i++) items[i] = read_item(menu, i);
+        default_cursor(menu, page, items, n);
+    }
+    static const bool on = getenv("MOTORACER_MENU_DUMP") != nullptr;
+    if (!on) return;
     const int n = static_cast<int>(RD32(menu + COUNT));
     std::string s;
     char line[200];

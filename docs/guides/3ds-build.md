@@ -62,12 +62,19 @@ versions, checksum-verified — into `build/cia-tools`.)
 | B | brake | back |
 | ZR / ZL (New 3DS) | accelerate / brake (same as A / B) | — |
 | Circle Pad / D-pad | steer | move |
-| R / L | gear up / down (manual gears) | — |
-| X | stunts / turbo | — |
+| R / L | gear up / down (manual gears) | Select race: laps + / − |
+| X | stunts / turbo | Choose bike: automatic / manual gears; Select race: TIME ATTACK on / off |
 | Y (hold) | rear view (look back) | Play Link lobby: type a message |
 | Start | pause | back |
 | Select | speedometer on / off | — |
 | HOME | HOME Menu (the game is suspended; closing it from there ends the game) | |
+
+In the menus the D-pad moves the highlight and A presses it. A page opens with the highlight on its
+main button (Continue, Start, Single Race, ...), never on Back. On **Select race** (Practice / Single
+Race) Down from Back reaches the laps − / + and TIME ATTACK buttons, and on **Choose bike** Down from
+Back reaches A-T (automatic) and M-T (manual); Left / Right move along that row, Up leaves it
+(elsewhere on those pages Left / Right change the track / bike). The buttons in the table do the same
+in one press; the 3DS shows them in the page's header.
 
 The layout is fixed: Options › **config** (next to CONTROLLER, which reads "3DS" and cannot be changed)
 shows the race buttons in 3DS terms, with Start / Select / Y listed below them; nothing there can be
@@ -91,7 +98,8 @@ right or A keeps it, left or B deletes, Start confirms). On the ENTER YOUR NAME 
 Two 3DS consoles in the same room can race each other (no internet, no access point: the consoles talk
 directly). Each console needs this build and its own copy of the game files.
 1. Make sure the wireless is on (the switch / Home Menu setting; not in Sleep or flight mode).
-2. On both: main menu › **Play Link** › **Local wireless** (A).
+2. On both: main menu › **Play Link** (A): the games page opens (the 3DS has one connection, local
+   wireless, so its choice page is skipped; B there goes back to the main menu).
 3. Console 1: the cursor is on **New game**: press A. You are the host; the lobby opens.
 4. Console 2: wait a second or two until the host's game shows in the **Games** list (its riders show
    on the right); the cursor is on **Join**: press A.
