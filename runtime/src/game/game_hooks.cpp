@@ -913,6 +913,7 @@ struct AiLod {
     uint32_t saved_dt = 0;
     bool restore = false;
     uint64_t updates = 0, skips = 0, player_seen = 0;
+    uint32_t since_player = 0;   // opponent updates looked at since the player's bike was last seen
 };
 AiLod &ai_lod() {
     static AiLod a = [] {
@@ -930,6 +931,7 @@ AiLod &ai_lod() {
 void ai_lod_race_setup() {
     AiLod &l = ai_lod();
     for (uint32_t i = 0; i < 32; i++) l.acc[i] = 0.f, l.warm[i] = 0;
+    l.since_player = 0;
 }
 
 extern "C" int game_hook_ai_lod(void) {
@@ -940,9 +942,11 @@ extern "C" int game_hook_ai_lod(void) {
     if (RD32(bike + 8)) {                               // the player: always, and the distance reference
         l.player = bike;
         l.player_seen++;
+        l.since_player = 0;
         l.acc[slot] = 0.f;
         return 0;
     }
+    if (l.since_player < 1000) l.since_player++;
     const float dt = RDF32(FRAME_DT);
     float &acc = l.acc[slot];
     if (acc > 4.f * l.p_far) acc = 0.f;                 // stale (previous race, menus)
@@ -951,13 +955,16 @@ extern "C" int game_hook_ai_lod(void) {
     const float dy = RDF32(bike + BIKE_POS + 4) - RDF32(me + BIKE_POS + 4);
     const float dz = RDF32(bike + BIKE_POS + 8) - RDF32(me + BIKE_POS + 8);
     float d2 = dx * dx + dy * dy + dz * dz;
-    // The attract demo ([0x4e9834] = 2: a live race nobody replays) is watched through trackside cameras
-    // far from the player: a bike near the camera that draws it ([bike + 0x31dd], as the model LOD
-    // 0x45f160 reads it) is near too. Not in races and their replays: a replay must make the race's
-    // choices, and its cameras are not the race's (the replay's bikes are blended between their
-    // updates instead, fixed_step.cpp).
+    // Without a player's bike the reference is stale: the attract demo ([0x4e9834] = 2, a live race
+    // with every bike AI-driven) and a race's end sequence (the flag goes when the game takes the bike
+    // over), both watched through trackside cameras. Then a bike near the camera that draws it
+    // ([bike + 0x31dd], as the model LOD 0x45f160 reads it) is near too. Not while there is a player:
+    // a replay must make the race's choices up to the finish, and its cameras are not the race's (the
+    // replay's thinned bikes are blended between their updates instead, fixed_step.cpp). After the
+    // finish race and replay part anyway (the race end drives the player's bike, not the replay).
     static const bool demo_cam = [] { const char *e = getenv("MOTORACER_AI_LOD_DEMO_CAM"); return !(e && *e == '0'); }();   // dev A/B
-    if (demo_cam && RD32(0x4e9834) == 2 && d2 >= l.r1 * l.r1) {
+    const bool no_player = RD32(0x4e9834) == 2 || l.since_player > 64;   // two passes of the loop without it
+    if (demo_cam && no_player && d2 >= l.r1 * l.r1) {
         const uint32_t ci = RD32(bike + 0x31dd);
         if (ci < 16) {
             const uint32_t cam = 0x5161c0 + 0x238 * ci + 0x98;
