@@ -47,10 +47,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))    # -I leaves th
 import banner_scene  # noqa: E402
 
 TURN_SECONDS = 12.0      # one full turn of the bike
-BIKE_LENGTH = 17.0       # units (the view is ~40 wide at z = 0)
-BIKE_CENTER = (0.0, -3.9, -1.0)
-LOGO_WIDTH = 19.0
-LOGO_CENTER = (0.0, 7.4, 2.5)
+BIKE_LENGTH = 15.5       # units (the view is ~40 wide at z = 0)
+BIKE_CENTER = (0.0, -4.6, -1.0)
+LOGO_WIDTH = 15.0
+LOGO_CENTER = (0.0, 4.9, 2.5)    # below the HOME Menu status bar (the old 7.4 / 19 wide was cut off at the top)
 MAX_CGFX = 0x80000       # the HOME Menu does not load a larger CGFX
 TEX_SIZE = 128           # each texture (the proven banner's are 128x64 and 128x128)
 BIKE_NODES = (('body', 0), ('wheels', 1))   # rigid mesh nodes of the bike: (name, atlas half)
