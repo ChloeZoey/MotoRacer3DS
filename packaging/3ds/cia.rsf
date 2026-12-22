@@ -113,6 +113,11 @@ AccessControlInfo:
     ControlProcessMemory: 112
 
 
+  # The DSP's shared memory: ndspInit() maps it; without this the .cia data-aborts in ndspSetCounter
+  # (the .3dsx inherits it from the Homebrew Launcher's title).
+  MemoryMapping:
+    - 1FF00000-1FF7FFFF:r # DSP memory
+
   InterruptNumbers:
 
   # Services libctru and the runtime may open (runtime/src/n3ds, platform/n3ds.cpp); generous on
@@ -131,6 +136,7 @@ AccessControlInfo:
     - ir:u           # Circle Pad Pro on an Old 3DS
     - mcu::HWC       # spare (battery / LED)
     - ndm:u          # background network daemons off while playing
+    - nwm::UDS       # Play Link: local wireless (udsInit)
     - ps:ps          # random numbers
     - ptm:sysm       # osSetSpeedupEnable: New 3DS 804 MHz + L2 cache
     - ptm:u          # battery level
