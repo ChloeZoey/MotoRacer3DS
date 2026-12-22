@@ -1042,6 +1042,40 @@ hardware logs, instruction-count changes by Azahar.
   and the AI level of detail / AI speed carry kept the race's last state into the replay. Fixed
   2026-12-19 for all platforms; race and replay now match step for step to the finish line (AiLod
   stays on: its choices depend only on the simulation). 16-frame-rate.md, "Replays with the fixed step".
+- Desert demo stutter (owner, New 3DS: "the demo replay for the desert track stutters a lot"). The
+  attract demos are West Way (ile02, the desert) and Snow Ride (ile05), `data/demo/EA.dem`. A demo is
+  not a replay: `[0x4e9834]` = 2 there (1 = a replay), a live race with every bike AI-driven, paced as
+  a race (hardware log: 150 logic / 150 draw-only frames per 5 s, ~59.9 fps, as the snow demo). No
+  bike has the player flag (`+8`), so the AI level of detail kept its stale default reference (slot 1's
+  record) and thinned the bikes the demo's trackside cameras were showing: hardware log, desert demo
+  up to 76% of opponent updates skipped, snow demo 0%. Those bikes moved in 100-200 ms jumps.
+  Measured in Azahar (`MOTORACER_INTERP_JERK=1`, desert demo, before): `ai lod: ... (mode 2, player
+  00584421 seen 0 times)`; as skipping rose (5 -> 34%) the stalls of bikes near the camera rose
+  0 -> 359 per 5 s and the jerk ratio 0.33 -> 0.86. Fixed: without a player's bike (demo; also a
+  race's end sequence, where the flag goes) a bike within R1 of the camera that draws it
+  (`[bike + 0x31dd]`, as the model LOD `0x45f160` reads it) is near too, and bikes the LOD still
+  thins are blended between their own updates (16-frame-rate.md, "Thinned bikes"). Races and their
+  replays keep the player-only reference while the player rides (a replay must make the race's
+  choices). After: desert demo 0% skipped, stalls 0-2 per 5 s, jerk ratio 0.30-0.38; cost, demo only:
+  the logic step +0.4-0.7 ms (Azahar) where skipping had been on.
+- Bike models (the game's own LOD, `0x45f160`, per logic step from the drawing camera: full model
+  below d = 1000, reduced to 3000, a sprite beyond; d = distance / FOV): the 3DS keeps the original
+  thresholds (DrawDistance 1, so `game_hook_bike_lod` divides by 1; the desktop's DrawDistance 2 moves
+  them 6x out). Checked on the 3DS draw path: the same race frame with `MOTORACER_BIKE_LOD_SCALE=0.25`
+  (sprites from 750) shows the sprite at the model's size and place (only the pose differs): no
+  scaling fault, the model / sprite switch is the original's. Moving it out costs (Azahar, Snow Ride
+  race, 7 windows of 5 s): x2 +0.45 ms of game-thread work per frame (24.56 -> 25.01), +4% triangles.
+  Not changed: logic frames on hardware already reach 16.5 of 16.7 ms (hw10: logic 3.7 + its draw
+  12.8). If the owner still sees popping now that the AI LOD jumps are gone, x2 is the measured next
+  step (one line in `game_hook_bike_lod`).
+- The hardware logs (hw10) also show post-race replays at ~60 logic steps a second (299 per 5 s):
+  replays recorded per drawn frame, i.e. a build before ec709be. With ec709be a replay runs 150 / 5 s
+  (Azahar, 60 fps).
+- `MOTORACER_INTERP_JERK=1` (dev): every 5 s, for bikes within 20000 of the drawing camera, the mean
+  on-screen step per draw, the mean change of that step (jerk, and jerk / step) and stalls (a moving
+  bike whose step fell under a quarter of its previous one). `MOTORACER_INTERP_HOLD=0` and
+  `MOTORACER_AI_LOD_DEMO_CAM=0` (dev) turn the two fixes off for A/B runs. The `ai lod:` profiler line
+  names the mode (`[0x4e9834]`) and how often the player's bike was seen.
 - Azahar scripted race (the same run): 38.5 -> 32.1 ms per frame (26 -> 31 fps).
 - `MOTORACER_PROF` also logs `fixed step: logic X ms (max), its draw Y (max), both max Z; draw-only W`
   every 5 s: at 60 fps the logic runs on every other frame, and a logic frame must fit its step and

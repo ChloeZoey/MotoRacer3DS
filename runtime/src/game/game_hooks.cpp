@@ -926,7 +926,8 @@ struct AiLod {
     uint32_t warm[32] = {};   // normal updates since the race was set up: none skipped before WARM_UP
     uint32_t saved_dt = 0;
     bool restore = false;
-    uint64_t updates = 0, skips = 0;
+    uint64_t updates = 0, skips = 0, player_seen = 0;
+    uint32_t since_player = 0;   // opponent updates looked at since the player's bike was last seen
 };
 AiLod &ai_lod() {
     static AiLod a = [] {
@@ -944,6 +945,7 @@ AiLod &ai_lod() {
 void ai_lod_race_setup() {
     AiLod &l = ai_lod();
     for (uint32_t i = 0; i < 32; i++) l.acc[i] = 0.f, l.warm[i] = 0;
+    l.since_player = 0;
 }
 
 extern "C" int game_hook_ai_lod(void) {
@@ -953,9 +955,12 @@ extern "C" int game_hook_ai_lod(void) {
     if (slot >= 32 || !RD32(R.edi)) return 0;           // not active: the game skips it anyway
     if (RD32(bike + 8)) {                               // the player: always, and the distance reference
         l.player = bike;
+        l.player_seen++;
+        l.since_player = 0;
         l.acc[slot] = 0.f;
         return 0;
     }
+    if (l.since_player < 1000) l.since_player++;
     const float dt = RDF32(FRAME_DT);
     float &acc = l.acc[slot];
     if (acc > 4.f * l.p_far) acc = 0.f;                 // stale (previous race, menus)
@@ -963,7 +968,25 @@ extern "C" int game_hook_ai_lod(void) {
     const float dx = RDF32(bike + BIKE_POS) - RDF32(me + BIKE_POS);
     const float dy = RDF32(bike + BIKE_POS + 4) - RDF32(me + BIKE_POS + 4);
     const float dz = RDF32(bike + BIKE_POS + 8) - RDF32(me + BIKE_POS + 8);
-    const float d2 = dx * dx + dy * dy + dz * dz;
+    float d2 = dx * dx + dy * dy + dz * dz;
+    // Without a player's bike the reference is stale: the attract demo ([0x4e9834] = 2, a live race
+    // with every bike AI-driven) and a race's end sequence (the flag goes when the game takes the bike
+    // over), both watched through trackside cameras. Then a bike near the camera that draws it
+    // ([bike + 0x31dd], as the model LOD 0x45f160 reads it) is near too. Not while there is a player:
+    // a replay must make the race's choices up to the finish, and its cameras are not the race's (the
+    // replay's thinned bikes are blended between their updates instead, fixed_step.cpp). After the
+    // finish race and replay part anyway (the race end drives the player's bike, not the replay).
+    static const bool demo_cam = [] { const char *e = getenv("MOTORACER_AI_LOD_DEMO_CAM"); return !(e && *e == '0'); }();   // dev A/B
+    const bool no_player = RD32(0x4e9834) == 2 || l.since_player > 64;   // two passes of the loop without it
+    if (demo_cam && no_player && d2 >= l.r1 * l.r1) {
+        const uint32_t ci = RD32(bike + 0x31dd);
+        if (ci < 16) {
+            const uint32_t cam = 0x5161c0 + 0x238 * ci + 0x98;
+            const float cx = RDF32(bike + BIKE_POS) - RDF32(cam), cy = RDF32(bike + BIKE_POS + 4) - RDF32(cam + 4);
+            const float cz = RDF32(bike + BIKE_POS + 8) - RDF32(cam + 8);
+            d2 = std::min(d2, cx * cx + cy * cy + cz * cz);
+        }
+    }
     const float period = (d2 < l.r1 * l.r1 || l.warm[slot] < WARM_UP) ? 0.f : d2 < l.r2 * l.r2 ? l.p_mid : l.p_far;
     acc += dt;
     if (acc < period) {   // not yet: skip this frame's update
@@ -992,9 +1015,11 @@ extern "C" void game_hook_ai_lod_after(void) {
     if (report && SDL_GetTicks() - last >= 5000) {   // with the profiler: how much is skipped
         last = SDL_GetTicks();
         if (l.updates + l.skips)
-            log("ai lod: %llu updates, %llu skipped (%.0f%%) in 5 s\n", static_cast<unsigned long long>(l.updates),
-                static_cast<unsigned long long>(l.skips), 100.0 * l.skips / static_cast<double>(l.updates + l.skips));
-        l.updates = l.skips = 0;
+            log("ai lod: %llu updates, %llu skipped (%.0f%%) in 5 s (mode %u, player %08x seen %llu times)\n",
+                static_cast<unsigned long long>(l.updates), static_cast<unsigned long long>(l.skips),
+                100.0 * l.skips / static_cast<double>(l.updates + l.skips), RD32(0x4e9834), l.player,
+                static_cast<unsigned long long>(l.player_seen));
+        l.updates = l.skips = l.player_seen = 0;
     }
 }
 
