@@ -27,7 +27,9 @@
 // the bikes and the cameras (positions, orientations, lean, rider angles, the view) are copied at every
 // logic frame's draw; before a draw each one that changed gets prev + (curr - prev) * alpha (angles the
 // short way round), alpha = the time since the step / 33.3 ms; after the draw the current values go
-// back. A bike that jumped (respawn, warp) and a camera cut are not blended.
+// back. A bike that jumped (respawn, warp) and a camera cut are not blended. A bike the AI level of
+// detail updates only every few steps is blended between its own last two updates instead (it would
+// stand still and jump where a replay's or the demo's trackside camera sees it).
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -129,6 +131,7 @@ void draw_diff_end(double now) {
     if (dd.on && !dd.logic && st.this_draw_only && !dd.before.empty()) diff_compare(now);
 }
 
+bool blended_camera_dword(uint32_t a);
 void diff_compare(double now) {
     if (dd.logic && bike_before.size() == 0x3209) {
         if (bike_count.empty()) bike_count.assign(0x3209 / 4, 0);
@@ -146,8 +149,9 @@ void diff_compare(double now) {
         log("draw diff: %u %s\n", dd.frames, dd.logic ? "logic steps" : "draw-only frames");
         int lines = 0;
         for (uint32_t i = 0; i < dd.count.size() && lines < 120;) {
-            const uint32_t ai = DATA_LO + i * 4;   // logic mode: the bikes and cameras are blended already
-            const bool known = dd.logic && ((ai >= 0x581218 && ai < 0x581218 + 41 * 0x3209) || (ai >= 0x5161c0 && ai < 0x5161c0 + 16 * 0x238));
+            const uint32_t ai = DATA_LO + i * 4;   // logic mode: the bikes are blended already, and the
+            // cameras' blended fields (their other fields are reported: a camera that keeps its view elsewhere)
+            const bool known = dd.logic && ((ai >= 0x581218 && ai < 0x581218 + 41 * 0x3209) || blended_camera_dword(ai));
             if (known || dd.count[i] * 2 < dd.frames) { i++; continue; }
             uint32_t j = i;
             while (j < dd.count.size() && dd.count[j] * 2 >= dd.frames) j++;
@@ -241,6 +245,14 @@ const Field kCameraFields[] = {
     {0xc8, 20, FLOAT},
 };
 
+bool blended_camera_dword(uint32_t a) {
+    if (a < CAMERAS || a >= CAMERAS + CAMERA_COUNT * CAMERA_SIZE) return false;
+    const uint32_t o = (a - CAMERAS) % CAMERA_SIZE;
+    for (const Field &f : kCameraFields)
+        if (o >= f.off && o < f.off + 4u * f.count) return true;
+    return false;
+}
+
 struct Interp {
     std::vector<uint32_t> addr;            // the blended dwords (fixed at the step that made the copies)
     std::vector<uint8_t> kind;
@@ -250,7 +262,16 @@ struct Interp {
     uint32_t layout_bikes = ~0u;          // the bike count the layout was built for
     std::vector<uint32_t> written;         // indices blended for this draw (restored after it)
     double step_time = 0;
+    // per group (bike 0.., camera 1000 + c), contiguous in addr: [first, end), and the logic steps at
+    // which its position last changed and changed before that. A bike the AI level of detail updates
+    // only every few steps (game_hooks.cpp) holds still in between: it is blended between its last two
+    // updates over their spacing, not between the last two steps (it moved in 100-200 ms jumps
+    // wherever a camera saw it: replays' and demos' trackside cameras).
+    struct Group { uint32_t id, first, end, pos; uint64_t last = 0, before = 0; };
+    std::vector<Group> groups;
+    uint64_t step = 0;   // logic steps captured
 } ip;
+constexpr uint64_t HOLD_MAX = 8;   // steps: a longer hold is a bike that stood still, blended over one step
 
 bool plausible_float(uint32_t u) {
     if ((u & 0x7fffffff) == 0) return true;
@@ -284,54 +305,120 @@ void interp_capture(double now) {   // at a logic frame's draw: the state this s
         ip.have_prev = addr == ip.addr;   // a new race / another bike count: no previous step to blend from
         ip.addr = std::move(addr), ip.kind = std::move(kind), ip.group = std::move(group);
         ip.layout_bikes = n;
+        ip.groups.clear();
+        for (uint32_t k = 0; k < ip.addr.size(); k++) {
+            if (ip.groups.empty() || ip.groups.back().id != ip.group[k])
+                ip.groups.push_back({ip.group[k], k, k, k});
+            ip.groups.back().end = k + 1;
+            const uint32_t g = ip.group[k];
+            const uint32_t pos = g < 1000 ? BIKES + g * BIKE_SIZE + 0x30 : CAMERAS + (g - 1000) * CAMERA_SIZE + CAMERA_POS;
+            if (ip.addr[k] == pos) ip.groups.back().pos = k;
+        }
     } else {
         ip.have_prev = true;
     }
-    ip.prev.swap(ip.curr);
-    ip.curr.resize(ip.addr.size());
-    for (size_t k = 0; k < ip.addr.size(); k++) ip.curr[k] = RD32(ip.addr[k]);
+    ip.step++;
+    if (!ip.have_prev || ip.curr.size() != ip.addr.size()) {
+        ip.curr.resize(ip.addr.size());
+        for (size_t k = 0; k < ip.addr.size(); k++) ip.curr[k] = RD32(ip.addr[k]);
+        ip.prev = ip.curr;
+        for (Interp::Group &g : ip.groups) g.last = g.before = ip.step;
+        ip.have_prev = false;
+    } else {
+        ip.prev.resize(ip.addr.size());
+        for (Interp::Group &g : ip.groups) {
+            // a group whose position did not change this step (a bike the AI LOD skipped, or one
+            // standing still) keeps its last two states; cameras move on every step
+            static const bool hold = [] { const char *e = getenv("MOTORACER_INTERP_HOLD"); return !(e && *e == '0'); }();   // dev A/B
+            bool moved = g.id >= 1000 || !hold;
+            for (uint32_t c = 0; !moved && c < 3; c++) moved = RD32(ip.addr[g.pos + c]) != ip.curr[g.pos + c];
+            if (!moved) continue;
+            for (uint32_t k = g.first; k < g.end; k++) ip.prev[k] = ip.curr[k], ip.curr[k] = RD32(ip.addr[k]);
+            g.before = g.last, g.last = ip.step;
+        }
+    }
     ip.step_time = now;
 }
 
 void interp_apply(double alpha) {
     ip.written.clear();
-    if (!ip.have_prev || ip.prev.size() != ip.curr.size() || alpha >= 1.0) return;
+    if (!ip.have_prev || ip.prev.size() != ip.curr.size()) return;
     alpha = std::max(0.0, alpha);
     auto f = [](uint32_t u) { float x; memcpy(&x, &u, 4); return static_cast<double>(x); };
-    // a bike or camera that jumped this step (respawn, warp, camera cut) is shown as it is
-    // from the group's first dword: its position field lies inside the group (a search of the whole
-    // list per group was ~1,600 bikes x fields compares per draw)
-    auto jumped = [&](size_t from, uint32_t addr0, double limit) {
-        const auto it = std::find(ip.addr.begin() + static_cast<std::ptrdiff_t>(from), ip.addr.end(), addr0);
-        if (it == ip.addr.end()) return false;
-        const size_t i = static_cast<size_t>(it - ip.addr.begin());
+    for (const Interp::Group &g : ip.groups) {
+        // this group's alpha: over the spacing of its last two updates (one step for every bike the
+        // AI LOD does not thin, and for the cameras: then the same as the step's alpha)
+        const uint64_t spacing = g.last - g.before;
+        if (spacing == 0) continue;   // no second state yet
+        const uint64_t held = ip.step - g.last;
+        double a_g = alpha;
+        double limit = g.id < 1000 ? 1500 : 3000;   // a bike / camera that jumped (respawn, warp, cut) is shown as it is
+        if (spacing > 1 && spacing <= HOLD_MAX) a_g = (alpha + static_cast<double>(held)) / static_cast<double>(spacing), limit *= static_cast<double>(spacing);
+        else if (held > 0) continue;   // standing still since (or held longer than any AI LOD period): as it is
+        if (a_g >= 1.0) continue;
         double d2 = 0;
-        for (int c = 0; c < 3; c++) { const double d = f(ip.curr[i + c]) - f(ip.prev[i + c]); d2 += d * d; }
-        return !(d2 < limit * limit);
-    };
-    uint32_t last_group = ~0u;
-    bool skip = false;
-    for (size_t k = 0; k < ip.addr.size(); k++) {
-        if (ip.group[k] != last_group) {
-            last_group = ip.group[k];
-            skip = last_group < 1000 ? jumped(k, BIKES + last_group * BIKE_SIZE + 0x30, 1500)
-                                     : jumped(k, CAMERAS + (last_group - 1000) * CAMERA_SIZE + CAMERA_POS, 3000);
+        for (uint32_t c = 0; c < 3; c++) { const double d = f(ip.curr[g.pos + c]) - f(ip.prev[g.pos + c]); d2 += d * d; }
+        if (!(d2 < limit * limit)) continue;
+        for (uint32_t k = g.first; k < g.end; k++) {
+            const uint32_t p = ip.prev[k], c = ip.curr[k], a = ip.addr[k];
+            if (p == c || RD32(a) != c) continue;
+            if (ip.kind[k] == INT_ANGLE) {
+                const int32_t d = static_cast<int32_t>(c - p);
+                if (d > 0x2000 || d < -0x2000) continue;   // a wrap or a cut: as it is
+                WR32(a, p + static_cast<uint32_t>(static_cast<int32_t>(std::lround(d * a_g))));
+                ip.written.push_back(k);
+                continue;
+            }
+            if (!plausible_float(p) || !plausible_float(c)) continue;
+            const double x0 = f(p), x1 = f(c);
+            double d = x1 - x0;
+            if (ip.kind[k] == ANGLE && std::fabs(d) > M_PI) d -= std::copysign(2 * M_PI, d);   // the short way round
+            WRF32(a, static_cast<float>(x0 + d * a_g));
+            ip.written.push_back(k);
         }
-        const uint32_t p = ip.prev[k], c = ip.curr[k], a = ip.addr[k];
-        if (skip || p == c || RD32(a) != c) continue;
-        if (ip.kind[k] == INT_ANGLE) {
-            const int32_t d = static_cast<int32_t>(c - p);
-            if (d > 0x2000 || d < -0x2000) continue;   // a wrap or a cut: as it is
-            WR32(a, p + static_cast<uint32_t>(static_cast<int32_t>(std::lround(d * alpha))));
-            ip.written.push_back(static_cast<uint32_t>(k));
-            continue;
+    }
+}
+
+// MOTORACER_INTERP_JERK=1 (dev): how evenly the bikes near the drawing camera move on screen. Per draw
+// and bike within 20000 of the camera the player's bike is viewed by: its drawn position's change since
+// the last draw (step) and the change of that change (jerk); every 5 s the means, their ratio, and the
+// draws where a moving bike stood still (stalls: a step under a quarter of the bike's previous one).
+struct Jerk {
+    float last[41][3] = {}, step[41][3] = {};
+    bool have[41] = {};
+    double step_sum = 0, jerk_sum = 0, next = 0;
+    uint32_t n = 0, stalls = 0;
+} jk;
+
+void jerk_sample(double now) {
+    const uint32_t pb = BIKES + BIKE_SIZE * RD32(0x508834), ci = RD32(pb + 0x31dd);
+    const uint32_t cam = CAMERAS + (ci < CAMERA_COUNT ? ci : 0) * CAMERA_SIZE + CAMERA_POS;
+    const uint32_t nb = std::min<uint32_t>(RD32(BIKE_COUNT), 40);
+    for (uint32_t b = 1; b <= nb; b++) {
+        const uint32_t a = BIKES + b * BIKE_SIZE + 0x30;
+        float p[3], d[3];
+        double dc = 0, s2 = 0, j2 = 0, ps2 = 0;
+        for (int c = 0; c < 3; c++) {
+            p[c] = RDF32(a + 4 * c);
+            const double e = p[c] - RDF32(cam + 4 * c);
+            dc += e * e;
+            d[c] = p[c] - jk.last[b][c];
         }
-        if (!plausible_float(p) || !plausible_float(c)) continue;
-        const double x0 = f(p), x1 = f(c);
-        double d = x1 - x0;
-        if (ip.kind[k] == ANGLE && std::fabs(d) > M_PI) d -= std::copysign(2 * M_PI, d);   // the short way round
-        WRF32(a, static_cast<float>(x0 + d * alpha));
-        ip.written.push_back(static_cast<uint32_t>(k));
+        const bool near = dc < 20000.0 * 20000.0;
+        if (near && jk.have[b]) {
+            for (int c = 0; c < 3; c++) s2 += d[c] * d[c], j2 += (d[c] - jk.step[b][c]) * (d[c] - jk.step[b][c]), ps2 += jk.step[b][c] * jk.step[b][c];
+            if (s2 < 1500.0 * 1500.0 && ps2 < 1500.0 * 1500.0 && ps2 > 1.0) {   // no respawn / warp
+                jk.step_sum += std::sqrt(s2), jk.jerk_sum += std::sqrt(j2), jk.n++;
+                if (s2 * 16 < ps2) jk.stalls++;
+            }
+        }
+        for (int c = 0; c < 3; c++) jk.step[b][c] = jk.have[b] ? d[c] : 0.f, jk.last[b][c] = p[c];
+        jk.have[b] = true;
+    }
+    if (now >= jk.next) {
+        if (jk.n) log("jerk: %u bike draws near the camera, step %.1f, jerk %.1f (%.3f), stalls %u\n", jk.n, jk.step_sum / jk.n,
+                      jk.jerk_sum / jk.n, jk.jerk_sum / jk.step_sum, jk.stalls);
+        jk.step_sum = jk.jerk_sum = 0, jk.n = jk.stalls = 0, jk.next = now + 5000;
     }
 }
 
@@ -342,6 +429,19 @@ void interp_restore() {
 #endif
 
 }  // namespace
+
+// The host time until the next logic step is due: a tick, or in a replay the next entry's recorded
+// frame time (top 8 bits of 0x558aa8 + 8 n), which is what it re-simulates.
+#ifndef __PSP__
+namespace {
+double step_period() {
+    if (RD32(REPLAY) != 1) return TICK_MS;
+    const uint32_t next = RD32(REPLAY_PLAYED), count = RD32(REPLAY_COUNT);
+    const uint32_t ms = next < count && next < REPLAY_MAX ? RD32(REPLAY_ENTRIES + 8 * next) >> 24 : RD32(FRAME_MS);
+    return std::max(1.0, static_cast<double>(ms));
+}
+}  // namespace
+#endif
 
 // Jump hook at 0x47d781: 1 = draw only this frame (continue at 0x47da4e).
 extern "C" int game_hook_step_gate(void) {
@@ -359,12 +459,7 @@ extern "C" int game_hook_step_gate(void) {
     st.last_call = now;
     const bool replay = RD32(REPLAY) == 1;
     // a replay steps at its recorded frame times: the next entry's (top 8 bits of 0x558aa8 + 8 n)
-    double period = TICK_MS;
-    if (replay) {
-        const uint32_t next = RD32(REPLAY_PLAYED), count = RD32(REPLAY_COUNT);
-        const uint32_t ms = next < count && next < REPLAY_MAX ? RD32(REPLAY_ENTRIES + 8 * next) >> 24 : RD32(FRAME_MS);
-        period = std::max(1.0, static_cast<double>(ms));
-    }
+    const double period = step_period();
     if (elapsed > 250) st.acc = period, st.drew = false;   // after loading / a pause: no catch-up burst
     else st.acc += elapsed;
     if (st.acc < period && st.drew) {
@@ -436,13 +531,22 @@ extern "C" void game_hook_draw_begin(void) {
     }();
     if (interp) {
         if (!st.this_draw_only) interp_capture(now);
-        interp_apply((now - ip.step_time) / TICK_MS);
+        // alpha: the gate's own clock, the time it has banked toward the next step over that step's
+        // period, so alpha reaches 1 just as the next step comes. (It was the time since the step over a
+        // tick: a replay's 34 ms entries let it pass 1 first, and that frame showed the new state, the
+        // next step's frame the same again: a stall on screen.)
+        interp_apply((st.acc + (now - st.last_call)) / step_period());
     }
+    static const bool jerk = getenv("MOTORACER_INTERP_JERK") != nullptr;
+    if (jerk) jerk_sample(now);
     static const bool trace = getenv("MOTORACER_INTERP_LOG") != nullptr;   // dev: per draw, what is shown
-    if (trace)
-        log("I %.2f %c a %.3f cam %.2f %.2f %.2f bike %.2f %.2f\n", now, st.this_draw_only ? 'd' : 'L',
-            (now - ip.step_time) / TICK_MS, RDF32(CAMERAS + 0x98), RDF32(CAMERAS + 0x9c), RDF32(CAMERAS + 0xa0),
-            RDF32(BIKES + BIKE_SIZE * RD32(0x508834) + 0x30), RDF32(BIKES + BIKE_SIZE * RD32(0x508834) + 0x38));
+    if (trace) {   // the camera the player's bike is viewed by ([bike + 0x31dd], as 0x45f160 reads it)
+        const uint32_t pb = BIKES + BIKE_SIZE * RD32(0x508834), ci = RD32(pb + 0x31dd);
+        const uint32_t cam = CAMERAS + (ci < CAMERA_COUNT ? ci : 0) * CAMERA_SIZE;
+        log("I %.2f %c a %.3f cam %u %.2f %.2f %.2f fwd %.4f %.4f bike %.2f %.2f\n", now, st.this_draw_only ? 'd' : 'L',
+            (st.acc + (now - st.last_call)) / step_period(), ci, RDF32(cam + 0x98), RDF32(cam + 0x9c), RDF32(cam + 0xa0), RDF32(cam + 0x80),
+            RDF32(cam + 0x88), RDF32(pb + 0x30), RDF32(pb + 0x38));
+    }
     stt.draw0 = now_ms();
     st.saved_f = RD32(FRAME_F), st.swapped = true;
     // in hundredths of a second, as the draw gets it: the bike loop 0x47df40 has scaled the frame time

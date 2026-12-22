@@ -340,3 +340,30 @@ the walls and going the wrong way, but that is not what happened during the race
 - Not a port fault: the replay runs ~7 s past the finish (its end is a time, `0x542995`), and those
   steps differ: in the race the game's race end (`0x412a50`, not run in replays) takes over the
   player's bike (rand() calls start), the replay keeps applying the recorded keys.
+
+### Thinned bikes blended between their own updates (2026-12-22)
+- The AI level of detail (`game_hooks.cpp`, AiLod: PSP / 3DS) updates opponents beyond R1 (40000)
+  from the player once per 10 / 20 hundredths: every 3rd / 6th logic step. The interpolation blended
+  each bike between the last two logic steps, so such a bike stood still for 2 / 5 steps and then
+  jumped. In a race the player's camera never sees them (opponents are drawn up to 2 x LenBPlane =
+  36000 from the camera), but replays and the attract demo watch from trackside cameras anywhere on
+  the track. The decision has to stay the race's in a replay (it is re-simulated, and its cameras are
+  not the race's), so the drawing is fixed instead.
+- `fixed_step.cpp`: per group (bike / camera) the logic steps of its last two changes of position; a
+  bike that did not move this step keeps its last two states, and is shown at
+  prev + (curr - prev) * (alpha + steps since its update) / (steps between its updates): it moves
+  evenly, one update (100-200 ms) behind. A bike that changes every step gets exactly the old blend;
+  a hold longer than 8 steps (no LOD period is that long: a bike that stood still) is blended over
+  one step; the jump limit (respawn, warp) scales with the spacing. Simulation untouched: race and
+  replay lines (`MOTORACER_REPLAY_LOG`) unchanged.
+- Alpha now comes from the gate's own clock: (banked time + time since the gate) / the period of the
+  step to come (a tick; in a replay the next entry's recorded 33 / 34 ms). It was (time since the
+  step) / 33.3 ms: with a replay's 34 ms entries it passed 1 before the next step came, that frame
+  showed the new state and the next step's frame the same again (a stall on screen; races were not
+  affected, their period is the tick).
+- Without a player's bike (the attract demo, `[0x4e9834]` = 2; a race's end sequence, where the game
+  takes the bike over) the AI LOD also measures from the drawing camera (30-3ds-port.md, CPU speed).
+- Measured, Azahar (`MOTORACER_INTERP_JERK=1`, bikes within 20000 of the drawing camera, stalls per
+  5 s): race-end sequence 71 / 48 -> 0 / 0; replay of the same race (trackside cameras) 39 / 9 and
+  35 / 9 -> 0 / 3 and 0 / 3; desert demo up to 359 -> 0-2; the race itself 0-2 before and after.
+  `MOTORACER_REPLAY_LOG`: race and replay identical for all 402 steps to the finish line.
