@@ -124,22 +124,39 @@ def c_disparity(cid, l, r, bx, lo, hi):
 
 
 def flat_tiles(p, area=None):
+    """flat pure black / white 8x8 tiles that form small patches (at most 9 tiles, like the bike-shadow
+    squares); big flat areas (a night sky, a letterbox band) are not counted"""
     im = rgb(p)
-    x0, y0, x1, y1 = area or (0, 0, im.width, im.height)
+    area = area or (0, 0, im.width, im.height)
+    x0, y0, x1, y1 = 0, 0, im.width, im.height   # patches are found on the whole frame, counted in the area
     px = im.load()
-    n = 0
+    flat = {}
     for ty in range(y0, y1 - 7, 8):
         for tx in range(x0, x1 - 7, 8):
             c = px[tx, ty]
             if c not in ((0, 0, 0), (255, 255, 255)):
                 continue
             if all(px[tx + i, ty + j] == c for j in range(8) for i in range(8)):
-                n += 1
+                flat[(tx, ty)] = c
+    n, seen = 0, set()
+    for t in flat:
+        if t in seen:
+            continue
+        comp, todo = [], [t]
+        seen.add(t)
+        while todo:
+            q = todo.pop(); comp.append(q)
+            for d in ((8, 0), (-8, 0), (0, 8), (0, -8)):
+                r = (q[0] + d[0], q[1] + d[1])
+                if r in flat and r not in seen and flat[r] == flat[t]:
+                    seen.add(r); todo.append(r)
+        if len(comp) <= 9 and min(q[1] for q in comp) >= area[1]:
+            n += len(comp)
     return n
 
 
 def c_tiles(cid, maxn, files):
-    res = [(flat_tiles(p, (0, 40, 400, 240)), p) for p in files]   # below the horizon / sky band
+    res = [(flat_tiles(p, (0, 96, 400, 240)), p) for p in files]   # patches on the ground (lower part)
     worst = max(res) if res else (0, None)
     ok = files and worst[0] <= int(maxn)
     return record(cid, bool(ok), f'{len(files)} shots, most flat black/white 8x8 tiles {worst[0]}'

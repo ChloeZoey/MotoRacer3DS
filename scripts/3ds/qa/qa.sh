@@ -242,7 +242,8 @@ track_keys() {   # track_keys <n>: from Speed Bay, n x next track (RIGHT, the ar
     for ((i = 0; i < $1; i++)); do k="$k RIGHT 2500"; done
     echo "$k 1500 ENTER"
 }
-s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y rear view, pause open / close
+s_track() {   # s_track <n>: n RIGHT presses from Speed Bay (0 Speed Bay, 1 Sea of Sand, 2 Fun Fair, 3 Dirt Arena,
+    # 4 Red City, 5 Great Wall, 6 West Way, 7 Lost Ruins, 8 Rock Forest, 9 Snow Ride); Speed Bay also: Y rear view, pause open / close
     local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900" until=shot_1000900_bot.raw
     if [ "$n" = 0 ]; then
         pad=("MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START 4000 SELECT 2000 SELECT 2000 SELECT 2000 SELECT" \
@@ -255,7 +256,9 @@ s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y r
     hangcheck "$tag"
     local l; l=$(L "$tag")
     $CK log R1 "$l" --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
-    local want; want=$(echo "ile01 ile05 ile03 ile04 ile02 ile06 ile08 ile09 ile10 ile11" | cut -d' ' -f$((n + 1)))
+    # RIGHT steps back through the list (Speed Bay -> Sea of Sand -> Fun Fair -> Dirt Arena ...: 3DS
+    # build 7c45ae1 and docs/notes/30-all-tracks.md), so n RIGHT presses = list entry -n
+    local want; want=$(echo "ile01 ile05 ile03 ile04 ile02 ile06 ile08 ile09 ile10 ile11" | cut -d' ' -f$(( (10 - n) % 10 + 1)))
     $CK note S4 "$(grep -qi "data.$want" "$l" && echo PASS || echo FAIL)" "$tag wants $want, loads $(grep -oi 'data.ile[0-9]*' "$l" | sort -u | tr '\n' ' ')"
     $CK tiles R2 2 $(shots "$tag" topl | grep -E '_10000(30|60)_|_1000[369]00_')
     $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000[369]00_')
