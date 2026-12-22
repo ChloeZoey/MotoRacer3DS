@@ -126,10 +126,33 @@ bool garbage_fill() {
 // Texel helpers per format: the alpha bits and the colour bits.
 template <typename T> struct Fmt { T amask, cmask; };
 
+// The average colour of n texels (alpha bits 0), for the three channel layouts with alpha: RGBA5551,
+// RGBA4, RGBA8 (cmask 0xFFFE / 0xFFF0 / 0xFFFFFF00: three equal channels above the alpha bits).
+template <typename T>
+T average_colour(const T *c, int n, T cmask) {
+    const int lo = __builtin_ctz(static_cast<uint32_t>(cmask));
+    const int bits = __builtin_popcount(static_cast<uint32_t>(cmask)) / 3;
+    const uint32_t m = (1u << bits) - 1;
+    uint32_t out = 0;
+    for (int ch = 0; ch < 3; ch++) {
+        const int sh = lo + ch * bits;
+        uint32_t sum = 0;
+        for (int i = 0; i < n; i++) sum += (static_cast<uint32_t>(c[i]) >> sh) & m;
+        out |= ((sum + static_cast<uint32_t>(n) / 2) / static_cast<uint32_t>(n)) << sh;
+    }
+    return static_cast<T>(out);
+}
+
 // Fills the padding of a power-of-two texture (x >= w, y >= h) with the edge texels, and gives fully
-// transparent texels (colour-keyed or alpha 0) the colour of their nearest visible neighbour in the row
-// (else the column), alpha kept 0: bilinear filtering at a sprite's edge then blends towards its own
-// colour instead of the key colour / garbage (a fringe the alpha test lets through).
+// transparent texels (colour-keyed or alpha 0) a visible colour, alpha kept 0, so that bilinear filtering
+// at a sprite's edge blends towards the sprite's own colours instead of the key colour / garbage (a
+// fringe that the alpha test or alpha blending lets through):
+// - next to visible texels (the only transparent texels a bilinear sample mixes with a visible one): the
+//   average of the visible ones among their 4 direct neighbours, else among the 4 diagonal ones;
+// - the rest: the nearest visible texel in the row, else the nearest filled row of the column.
+// (Before 2026-12-22 every transparent texel took its row's nearest visible texel: the one above or below
+// a sprite's edge then took a colour from far along its row, e.g. Speed Bay's trees: the blue-tinted
+// edge texels of the palms next to them in the atlas, blended in as blue lines along the trees' edges.)
 template <typename T>
 void finish_texels(T *px, uint32_t w, uint32_t h, uint32_t tw, uint32_t th, Fmt<T> f) {
     if (f.amask) {
@@ -137,6 +160,32 @@ void finish_texels(T *px, uint32_t w, uint32_t h, uint32_t tw, uint32_t th, Fmt<
         for (uint32_t y = 0; y < h; y++)
             for (uint32_t x = 0; x < w; x++) vis[y * w + x] = (px[y * tw + x] & f.amask) != 0;
         std::vector<uint8_t> got(vis);
+        // MOTORACER_3DS_EDGE_FILL=row (dev): the row fill alone, as before 2026-12-22 (A/B)
+        static const bool ring_on = [] { const char *e = getenv("MOTORACER_3DS_EDGE_FILL"); return !e || strcmp(e, "row") != 0; }();
+        if (ring_on) {   // the ring next to visible texels (from visible texels only: computed before any is written)
+            std::vector<std::pair<uint32_t, T>> ring;
+            static const int d4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            static const int dd[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++) {
+                    if (vis[y * w + x]) continue;
+                    T c[4];
+                    int n = 0;
+                    for (const auto *d : {d4, dd}) {
+                        for (int k = 0; k < 4; k++) {
+                            const int nx = static_cast<int>(x) + d[k][0], ny = static_cast<int>(y) + d[k][1];
+                            if (nx < 0 || ny < 0 || nx >= static_cast<int>(w) || ny >= static_cast<int>(h)) continue;
+                            if (vis[ny * w + nx]) c[n++] = static_cast<T>(px[ny * tw + nx] & f.cmask);
+                        }
+                        if (n) break;
+                    }
+                    if (n) ring.push_back({y * tw + x, average_colour<T>(c, n, f.cmask)});
+                }
+            for (const auto &r : ring) {
+                px[r.first] = static_cast<T>((px[r.first] & f.amask) | r.second);
+                got[(r.first / tw) * w + r.first % tw] = 1;
+            }
+        }
         for (uint32_t y = 0; y < h; y++) {   // rows: carry the last visible colour right, then left
             T *row = px + y * tw;
             const uint8_t *v = &vis[y * w];
@@ -146,6 +195,7 @@ void finish_texels(T *px, uint32_t w, uint32_t h, uint32_t tw, uint32_t th, Fmt<
             int next = -1;
             for (int x = static_cast<int>(w) - 1; x >= 0; x--) {
                 if (v[x]) { next = x; continue; }
+                if (got[y * w + x]) continue;   // the ring above
                 const int l = left[x];
                 const int src = l < 0 ? next : next < 0 ? l : (x - l <= next - x ? l : next);
                 if (src >= 0) {
