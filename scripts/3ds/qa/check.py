@@ -12,6 +12,9 @@ QA_RESULTS=<file>, appends a JSON record {id, status, detail, evidence} for the 
   check.py differ <id> <a.png> <b.png> [x0,y0,x1,y1]                    different pixels (in a box)
   check.py mapfit <id> <bot.png>...                                     track map clear of the HUD boxes
   check.py fps <id> <log> <min median fps>                              race-window fps per track (Azahar)
+  check.py navskip <id> <log> <page> [items that must be hidden]       D-pad skips hidden menu rows
+  check.py dispseries <id> <x0,y0,x1,y1> <lo> <hi> <topl.png>...       eye disparity of a box over shots
+  check.py stable <id> <x0,y0,x1,y1> <png>...                           a box identical in every shot
   check.py replay <id> <log>                                            race vs replay RP lines
   check.py cia <id> <cia>                                               CIA / banner structure
   check.py note <id> <status> <detail>                                  record a manual / skipped line
@@ -108,7 +111,8 @@ def c_eyes(cid, stereo, l, r):
     if stereo == '1':
         disp, _ = disparity(a, b, (40, 20, 360, 220))
         return record(cid, not same, f'eyes differ: {not same}, overall disparity {disp} px', [l, r])
-    return record(cid, same, f'eyes identical: {same}', [l, r])
+    blank = b.convert('L').getextrema()[1] < 8
+    return record(cid, same or blank, f'mono: eyes identical {same}, right eye unused (black) {blank}', [l, r])
 
 
 def c_disparity(cid, l, r, bx, lo, hi):
@@ -369,6 +373,71 @@ def c_fps(cid, path, min_fps):
     return record(cid, ok, '; '.join(parts) or 'no race windows', [path])
 
 
+def c_navskip(cid, path, page, must_hide):
+    """menu dump (MOTORACER_MENU_DUMP=1): on page <page> the D-pad cursor never lands on an item placed
+    off screen (hidden rows), and every item in <must_hide> (comma list, may be empty) is hidden"""
+    # the page's full item list is its largest dump (the Recomp sub-page reuses page 11 with a few items):
+    # only cursor moves made while that list is current count
+    lines = open(path, errors='replace').read().splitlines()
+    dumps = []
+    for i, l in enumerate(lines):
+        m = re.match(r'menu dump: page (\d+), (\d+) items', l)
+        if m and m.group(1) == page:
+            dumps.append((i, int(m.group(2))))
+    full = max((n for _, n in dumps), default=0)
+    items, cursors, current = {}, [], False
+    for i, l in enumerate(lines):
+        m = re.match(r'menu dump: page (\d+), (\d+) items', l)
+        if m:
+            current = m.group(1) == page and int(m.group(2)) == full
+            if current:
+                for j in range(full):
+                    it = re.match(r'\s*(\d+) type .* (-?\d+),(-?\d+) - ', lines[i + 1 + j]) if i + 1 + j < len(lines) else None
+                    if it:
+                        items[int(it.group(1))] = (int(it.group(2)), int(it.group(3)))
+            continue
+        m = re.match(r'menu dump: page (\d+) cursor (-?\d+)', l)
+        if m and m.group(1) == page and current and int(m.group(2)) >= 0:
+            cursors.append(int(m.group(2)))
+    hidden = {k for k, (x, y) in items.items() if x >= 1000}
+    want = {int(v) for v in must_hide.split(',') if v}
+    bad_cur = [c for c in cursors if c in hidden]
+    shown = sorted(want - hidden)
+    ok = bool(items) and bool(cursors) and not bad_cur and not shown
+    return record(cid, ok, f'page {page}: {len(items)} items, hidden {sorted(hidden)}, cursor path {cursors[:40]}'
+                  + (f', cursor on hidden {bad_cur}' if bad_cur else '') + (f', should be hidden but shown: {shown}' if shown else ''), [path])
+
+
+def c_dispseries(cid, bx, lo, hi, files):
+    """disparity (left eye vs right eye) of one box over a series of shots (topl names; topr next to them);
+    shots where the box is flat (no texture) are skipped"""
+    vals, out = [], []
+    for p in files:
+        r = p.replace('_topl.', '_topr.')
+        if not os.path.exists(r):
+            continue
+        a = rgb(p).convert('L').crop(box(bx))
+        if a.getextrema()[1] - a.getextrema()[0] < 40:
+            continue
+        d, err = disparity(rgb(p), rgb(r), box(bx))
+        vals.append(abs(d))
+        out.append(f'{os.path.basename(p).split("_")[1]}:{abs(d)}')
+        if not int(lo) <= abs(d) <= int(hi):
+            out[-1] += '!'
+    ok = bool(vals) and all(int(lo) <= v <= int(hi) for v in vals)
+    return record(cid, ok, f'box {bx}, want {lo}..{hi} px: ' + ' '.join(out), files[:1])
+
+
+def c_stable(cid, bx, files):
+    """a box has the same pixels in every shot (e.g. POS while the time blinks)"""
+    if not files:
+        return record(cid, False, 'no shots')
+    ref = rgb(files[0]).crop(box(bx))
+    moved = [os.path.basename(f) for f in files[1:] if ImageChops.difference(ref, rgb(f).crop(box(bx))).getbbox()]
+    return record(cid, not moved, f'{len(files)} shots, box {bx} ' + (f'changed in {moved[:4]}' if moved else 'identical in all'),
+                  [files[0]] + [f for f in files if os.path.basename(f) in moved[:1]])
+
+
 def c_report(results, checklist, out):
     recs = {}
     for line in open(results):
@@ -404,6 +473,9 @@ def main(a):
     elif cmd == 'same': c_same(a[1], a[2], a[3], a[4] if len(a) > 4 else None, True)
     elif cmd == 'differ': c_same(a[1], a[2], a[3], a[4] if len(a) > 4 else None, False)
     elif cmd == 'fps': c_fps(a[1], a[2], a[3])
+    elif cmd == 'navskip': c_navskip(a[1], a[2], a[3], a[4] if len(a) > 4 else '')
+    elif cmd == 'dispseries': c_dispseries(a[1], a[2], a[3], a[4], a[5:])
+    elif cmd == 'stable': c_stable(a[1], a[2], a[3:])
     elif cmd == 'mapfit': c_mapfit(a[1], a[2:])
     elif cmd == 'replay': c_replay(a[1], a[2])
     elif cmd == 'cia': c_cia(a[1], a[2])

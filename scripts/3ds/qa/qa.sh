@@ -12,13 +12,19 @@
 #  - Name screen: confirm with START (or Enter), not A (A types the highlighted letter).
 #  - Throttle with the keyboard's UP (the 3DS layout's keyboard column) or the pad's A.
 set -uo pipefail
-HERE=$(cd "$(dirname "$0")/../../.." && pwd)
+HERE=${QA_HERE:-$(cd "$(dirname "$0")/../../.." && pwd)}
 QA=$HERE/scripts/3ds/qa
 OUT=$(realpath -m "${1:?out dir}"); shift
+mkdir -p "$OUT"
+# run from a private copy (bash reads a script as it goes: an edit during a long run would break it)
+if [ -z "${QA_SNAPSHOT:-}" ]; then
+    snap=$OUT/.qa.$$; cp "$0" "$snap.sh"; cp "$QA/check.py" "$snap.py"
+    QA_SNAPSHOT=$snap QA_HERE=$HERE exec bash "$snap.sh" "$OUT" "$@"
+fi
 X=${QA_3DSX:-$HERE/build/3ds/motoracer.3dsx}
 mkdir -p "$OUT"
 export QA_RESULTS=$OUT/results.jsonl
-CK="python3 -I $QA/check.py"
+CK="python3 -I $QA_SNAPSHOT.py"
 
 # keyboard path: intro -> title -> name (Enter keeps DSI) -> main menu -> Solo -> Single race -> track page
 TO_TRACKS="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT ENTER 4000 UP UP ENTER 4000"
@@ -62,24 +68,37 @@ s_cia() {
     $CK note P3 MANUAL "banner model / logo / sound on the HOME Menu: console only ($(grep -m1 'banner' "$OUT/cia.txt"))"
 }
 
-# boot, name screen by pad, Options, Recomp page, controls page, exit
+# boot, name screen by pad, Options (rows, hidden items), controls page, Recomp page, exit from the main menu
+# (FAKE_HID times count from the first HID poll, ~27 s after start: shot ms ~= script ms + 27000)
 s_menus() {
-    local h="45000 A 3500 B 400 B 400 B 400 B 800 A 600 RIGHT 400 A 600 RIGHT 400 A 1000 START 6000 DOWN 600 DOWN 600 A 7000" i
-    for i in $(seq 14); do h="$h DOWN 500"; done
+    local h="45000 A 3500 B 400 B 400 B 400 B 800 A 600 RIGHT 400 A 600 RIGHT 400 A 1000 START" i
+    h="$h 6000 DOWN 600 DOWN 600 A"                                   # main menu -> Options
+    h="$h 7000 DOWN 600 DOWN 600 A 5000 A 600 X 600 DOWN 600 UP 600 L 600 R 2000 B"   # controls page, B leaves
+    h="$h 5000"; for i in $(seq 14); do h="$h DOWN 500"; done          # every row down to Accept
     h="$h 1000"; for i in $(seq 14); do h="$h UP 500"; done
-    h="$h 2000 B 5000 DOWN 600 DOWN 600 RIGHT 600 A 4000 A 3000 A"
-    QA_UNTIL="guest exited" run menus 170 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_FAKE_HID=$h" \
-        "MOTORACER_3DS_SHOT=$(seq -s' ' 20000 2000 150000)"
+    h="$h 1000"; for i in $(seq 14); do h="$h DOWN 300"; done
+    h="$h 600 RIGHT 600 A 4000"; for i in $(seq 10); do h="$h DOWN 500"; done   # Recomp page
+    h="$h 1500 START 2000 LEFT 600 A"                  # Start closes Recomp (cursor on it), LEFT = Accept -> main menu
+    h="$h 6000 START"                                  # Start (Escape) on the main menu = Exit: the game ends
+    QA_UNTIL="guest exited" run menus 240 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_FAKE_HID=$h" \
+        "MOTORACER_3DS_SHOT=$(seq -s' ' 20000 1000 240000)"
     local l; l=$(L menus); hangcheck menus
     $CK log B1 "$l" --want 'entering the game' --want 'citro3d ready' --want 'game thread started' "${COMMON_FORBID[@]}"
     $CK log B3 "$l" --want 'memory \(start\): New 3DS'
     $CK log B4 "$l" --want 'render thread on core 2'
     $CK log O5 "$l" --want 'flags 11' --forbid 'flags 8\b'
-    $CK nonblack B2 $(shots menus topl | head -12)
+    $CK nonblack B2 $(shots menus topl | sed -n '20,40p')
     $CK log N1 "$l" --want 'name screen highlight from OK to A'
-    $CK log N2 "$l" --want 'name screen holds "ABC", Enter' --forbid 'name screen holds "DSI"'
+    $CK log N2 "$l" --want 'name screen confirms \(Enter\) \("ABC"' --want 'menu: page 3' --forbid 'confirms \(Enter\) \("DSI'
+    $CK navskip O3 "$l" 11 1,5,9,10
+    $CK navskip O1 "$l" 11 1,5,9,10,11          # 11 = WAVE OUTPUT (owner: hide it)
+    $CK log C3 "$l" --want 'menu: page 12'
     $CK log X1 "$l" --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
-    $CK note N4 MANUAL "letter shimmer / shake: see the name page shots in $OUT/menus.shots (console look)"
+    $CK note N4 MANUAL "letter shimmer / shake: name page shots in $OUT/menus.shots (QA visual review; console look)"
+    $CK note O2 MANUAL "Recomp page rows: shots in $OUT/menus.shots (QA visual review)"
+    $CK note O4 MANUAL "CONTROLLER reads 3DS: Options shots (QA visual review)"
+    $CK note C1 MANUAL "controls page names: shots (QA visual review)"
+    $CK note C2 MANUAL "controls page unchanged after A / X / D-pad / L / R: shots (QA visual review)"
 }
 
 s_name_kbd() {
@@ -106,8 +125,8 @@ s_race() {
         MOTORACER_LAPS=1 MOTORACER_SWKBD_TEXT=ab1 MOTORACER_GPU_STATS=1 \
         "MOTORACER_AUTOKEYS=$SOLO_RACE 3000 +UP 40000 -UP 42000 LEFT 500 ENTER 85000 RIGHT 500 ENTER 6000 DOWN 500 ENTER" \
         "MOTORACER_3DS_SHOT_RACE=1 30 60 120 300 600 900 1200 2000 2600 3000 3400 4000" \
-        "MOTORACER_FAKE_HID=95000 +Y 2000 -Y 3000 START 5000 START" \
-        "MOTORACER_3DS_SHOT=${RACE_SHOTS:-95000 96500 $(seq -s' ' 99000 500 110000) $(seq -s' ' 130000 4000 300000)}" "${extra[@]}"
+        "MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START" \
+        "MOTORACER_3DS_SHOT=${RACE_SHOTS:-86000 88500 $(seq -s' ' 91000 500 100000) $(seq -s' ' 130000 4000 330000)}" "${extra[@]}"
     hangcheck "$tag"
     local l; l=$(L "$tag")
     $CK log R4 "$l" --want 'render target 400x240 -> 400x240 at 0,0' "${COMMON_FORBID[@]}"
@@ -115,38 +134,73 @@ s_race() {
     $CK replay E2 "$l"
     $CK log E4 "$l" --want 'system keyboard -> initials "AB1"'
     $CK log R6 "$l" --want 'rear view on' --want 'rear view off'
-    $CK differ R6 "$(S "$tag" 95000_topl)" "$(S "$tag" 96500_topl)"
+    $CK differ R6 "$(S "$tag" 86000_topl)" "$(S "$tag" 88500_topl)"
     $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000(300|600|900|1200)_')
-    $CK note R7 MANUAL "pause open / close bottom-screen shots $OUT/$tag.shots/shot_99000..110000_bot.png (QA visual review)"
+    $CK note R7 MANUAL "pause open / close bottom-screen shots $OUT/$tag.shots/shot_91000..100000_bot.png (QA visual review)"
     $CK note H3 MANUAL "race start bottom shots shot_1000001/1000030/1000060_bot.png (QA visual review)"
     $CK fps X5 "$l" 45
 }
 
+s_stereo_checks() {
+    local tag=stereo
+    $CK magenta X3 0.0005 $(shots $tag topl) $(shots $tag topr) $(shots $tag bot)
+    $CK magenta B7 0 $(shots $tag topl | head -30) $(shots $tag bot | head -30)
+    $CK magenta H6 0.0005 $(shots $tag bot)
+    $CK eyes M4 1 "$(shots $tag topl | sed -n 15p)" "$(shots $tag topr | sed -n 15p)"
+    $CK eyes X4 1 "$(S $tag 1000600_topl)" "$(S $tag 1000600_topr)"
+    $CK eyes X4 0 "$(S race 1000600_topl)" "$(S race 1000600_topr)"
+    # menu pictures 8 px behind the screen at full slider on every page / transition (title band "Moto Racer")
+    $CK dispseries M1 45,4,160,32 6 10 $(shots $tag topl | head -30)
+    $CK note M2 MANUAL "main menu cards raised: compare card vs picture disparity in $OUT/$tag.shots (QA visual review)"
+    $CK note M3 MANUAL "bike page rider / transitions: $OUT/$tag.shots (QA visual review; console look)"
+    $CK note E3 MANUAL "replay camera stereo: replay frames in $OUT/$tag.shots (QA visual review; console look)"
+}
 s_stereo() {
-    RACE_SHOTS="$(seq -s' ' 36000 1500 80000) $(seq -s' ' 130000 4000 300000)" \
+    RACE_SHOTS="$(seq -s' ' 36000 1500 80000) 86000 88500 $(seq -s' ' 91000 1000 100000) $(seq -s' ' 130000 4000 330000)" \
         s_race stereo MOTORACER_3D_FORCE=1 MOTORACER_3DS_GARBAGE=1
+    s_stereo_checks
 }
 
 # exploration-grade scenarios (keys still being tuned): practice setup, bike page, Play Link, time-out
-s_practice() {
-    local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT ENTER 5000 UP 800 LEFT 800 LEFT 800 ENTER 6000 DOWN 800 DOWN 800 DOWN 800 ENTER 1500 RIGHT 1500 LEFT 1500 ENTER 1500 DOWN 800 ENTER 1500 DOWN 800 ENTER 2000 UP 800 UP 800 UP 800 UP 800 ENTER 6000 DOWN 800 RIGHT 800 ENTER 1500 RIGHT 800 ENTER 1500 LEFT 800 ENTER 2000"
-    run practice 170 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 50000 1500 170000)"
+s_practice() {   # Solo -> select mode: Back(0) / Practice(1, left card) / Single race(2) / Championship(3)
+    local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT ENTER 5000 UP 800 UP 800 LEFT 800 ENTER 7000"
+    k="$k DOWN 800 DOWN 800 DOWN 800 DOWN 800 RIGHT 800 RIGHT 800 LEFT 800 UP 800 UP 800 ENTER 1500 UP 800 ENTER 1500"
+    k="$k UP 800 UP 800 UP 800 ENTER 7000 UP 800 RIGHT 800 RIGHT 800 DOWN 800 ENTER 1500 DOWN 800 ENTER 1500 LEFT 800 ENTER 2000"
+    run practice 170 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 70000 1500 170000)"
     hangcheck practice
     $CK log S1 "$(L practice)" "${COMMON_FORBID[@]}"
+    $CK note S1 MANUAL "practice page: cursor / values in $OUT/practice.log (menu dump) and shots (QA review)"
+    $CK note S2 MANUAL "bike page transmission switch: $OUT/practice.log / shots (QA review)"
 }
-s_link() {
-    local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 5000 DOWN 800 ENTER 6000 DOWN 800 DOWN 800 DOWN 800 UP 800 UP 800 UP 800 RIGHT 800 ENTER 8000 DOWN 800 ENTER 3000 ESC 4000 ESC 4000 ESC 4000 ESC 4000 DOWN 800 DOWN 800 RIGHT 800 ENTER 3000 ENTER 3000 ENTER"
-    QA_UNTIL="guest exited" run link 180 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 MOTORACER_NET_LOG=1 "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 44000 1500 180000)"
+s_link() {   # main menu -> Play Link -> (protocol page: Local wireless) -> sessions -> New game -> lobby -> chat -> back -> exit
+    local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 5000 DOWN 800 ENTER 7000 ENTER 8000"
+    k="$k ESC 4000 ESC 4000 ESC 4000 ESC 4000 ESC"     # lobby -> sessions -> protocol -> main menu -> ESC = Exit
+    QA_UNTIL="guest exited" run link 200 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 MOTORACER_NET_LOG=1 \
+        "MOTORACER_SWKBD_TEXT=QA here" "MOTORACER_FAKE_HID=61000 Y" \
+        "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 44000 1500 200000)"
     hangcheck link
     local l; l=$(L link)
-    $CK log L3 "$l" --want 'flags 11' --forbid 'flags 8\b' "${COMMON_FORBID[@]}"
+    $CK log L1 "$l" --want 'menu: page 7' --forbid 'menu: page 2$'
+    $CK note L2 MANUAL "session page refresh / search item: menu dump of page 7 in $l and shots (QA review)"
+    $CK log L3 "$l" --want 'DirectPlay: Open \(create' --want 'net: (hosting|local wireless network up)' --want 'flags 11' --forbid 'flags 8\b' "${COMMON_FORBID[@]}"
     $CK log X2 "$l" --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
+    if [ -x "$HERE/scripts/3ds/link_test.sh" ]; then
+        $CK note L5 MANUAL "scripts/3ds/link_test.sh exists: run it (two emulators, UDS); see its own output"
+    else
+        $CK note L5 NT "no scripts/3ds/link_test.sh on this branch (two-emulator UDS test is manual)"
+    fi
+    $CK note L4 MANUAL "two desktop instances over UDP: 31-link-multiplayer.md (desktop build)"
+    $CK note L6 MANUAL "two consoles"
 }
-s_timeout() {
-    run timeout 250 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_AUTOKEYS=$SOLO_RACE" \
-        "MOTORACER_3DS_SHOT_RACE=$(seq -s' ' 1200 20 2400)" "MOTORACER_3DS_SHOT=$(seq -s' ' 110000 3000 250000)"
+s_timeout() {   # no throttle: the time runs out (blinking time), CONTINUE YES, out again, NO -> GAME OVER
+    run timeout 330 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 \
+        "MOTORACER_AUTOKEYS=$SOLO_RACE 60000 LEFT 500 ENTER 50000 RIGHT 500 ENTER 10000 ENTER 5000 ENTER 5000 ENTER" \
+        "MOTORACER_3DS_SHOT_RACE=$(seq -s' ' 1200 20 2100)" "MOTORACER_3DS_SHOT=$(seq -s' ' 110000 3000 330000)"
     hangcheck timeout
     $CK log E5 "$(L timeout)" "${COMMON_FORBID[@]}"
+    $CK note E5 MANUAL "CONTINUE prompt / GAME OVER pages: $OUT/timeout.shots (QA review)"
+    # POS label and "/24" (bottom screen, top-right group) while the remaining time blinks 09 .. 00
+    $CK stable H4 280,76,320,95 $(shots timeout bot | grep -E '_100(1[2-9]|20)[0-9][0-9]_')
 }
 s_o3ds() {
     QA_AZAHAR='s/^is_new_3ds=true/is_new_3ds=false/; s/^is_new_3ds\\default=true/is_new_3ds\\default=false/' \
@@ -182,7 +236,7 @@ s_report() {
 
 for s in "$@"; do
     case $s in
-    all) for t in build cia menus name_kbd practice link timeout race stereo demos tracks o3ds report; do "$0" "$OUT" "$t"; done ;;
+    all) for t in build cia menus name_kbd practice link timeout race stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
     tracks) for n in 0 1 2 3 4 5 6 7 8 9; do s_track "$n"; done ;;
     track_*) s_track "${s#track_}" ;;
     report) s_report ;;
