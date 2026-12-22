@@ -325,13 +325,33 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   master volume = the device gain (`ndspSetMasterVol`). The DirectSound mixer runs at 22050 Hz as on
   the PSP (`dsound.cpp`: half the mixing; at most 16 voices mixed) — the DSP resamples it for free.
 - One thread per stream pulls through the stream's get callback and refills every block the DSP has
-  finished (20 ms blocks; looks every 2–5 ms): the game's sounds queue 5 blocks (100 ms latency), the
-  CD music 12 (240 ms: SD reads, Ogg decoding). Cores: New 3DS core 2 for both; old 3DS the system core
+  finished (20 ms blocks): the game's sounds queue 7 blocks (140 ms latency; 5 = 100 ms until
+  2026-12-22), the CD music 12 (240 ms: SD reads, Ogg decoding). The threads are woken by the DSP: ndsp
+  calls `ndspSetCallback`'s callback on its own thread after every DSP frame (~4.9 ms, once it has read
+  back the wave buffers' states), which pulses a `LightEvent` all stream threads wait on (10 ms timeout:
+  no callbacks while asleep or while an applet has the DSP). Before 2026-12-22 they polled with
+  `svcSleepThread(2-5 ms)`. Cores: New 3DS core 2 for both; old 3DS the system core
   (`APT_SetAppCpuTimeLimit(30)`, one thread allowed) for the game's sounds and the application core for
-  the CD. Priority 0x19 (above the game thread's 0x2f, below the graphics render thread's 0x18 on core 2). The threads never write the log file (an SD
-  write would hold up a block): the game thread logs their statistics every minute, or every 10 s when
-  a channel ran dry: `audio: channel N: B blocks, ran dry D times since the last report, slowest block X
-  ms of 20`; with MOTORACER_PROF also the profiler's `prof: audio: ... late` line.
+  the CD. Priority: game's sounds 0x19, CD music 0x1a (above the game thread's 0x2f, below the graphics
+  render thread's 0x18 on core 2; two threads of one priority never preempt each other, and a CD block
+  can take 10–90 ms). The threads never write the log file (an SD write would hold up a block): the game
+  thread logs their statistics every minute, or every 10 s when a channel ran dry: `audio: channel N: B
+  blocks, ran dry D times since the last report, slowest block X ms of 20; wake-up after a DSP frame W
+  ms (worst M), longest gap G ms (n x 20 ms queued)` and `audio: DSP dropped F frames since the last
+  report` (`ndspGetDroppedFrames`); with MOTORACER_PROF also the profiler's `prof: audio: ... late` line.
+- **The .cia's DSP memory must be mapped as IO (uncached), 2026-12-22.** ndsp reads and writes the DSP's
+  shared memory (channel parameters, wave buffer queue, frame counter, played positions) with plain
+  loads and stores and no cache maintenance: it expects the uncached mapping retail titles and Luma's
+  hb:ldr give it. cia.rsf first had `MemoryMapping: 1FF00000-1FF7FFFF`, which makerom writes as a
+  *static* range (end descriptor `0xFF91FF80`: bit 20 = static = cacheable, 3dbrew "NCCH/Extended
+  Header"). Then the ARM11's writes reached the DSP only when the cache evicted them and its reads saw
+  stale states: on a New 3DS the game's sounds (5 blocks) "ran dry" 20–40 times per 5 s with blocks
+  that took 1–2 ms to make, and the music stuttered; the same program as a .3dsx (hb:ldr's
+  `0xFF81FF00`/`0xFF81FF80`, IO) had 0. Now `IORegisterMapping: 1FF00000-1FF7FFFF` (makerom:
+  `0xFF81FF00`/`0xFF81FF80`, byte for byte hb:ldr's). The rest of the ARM11 local caps matched
+  hb:ldr's where scheduling is concerned (main thread priority 0x30, ideal core 0, affinity mask 1,
+  application resource limits; core 2 has no CPU-time limit, only core 1 is preemptible), and libctru's
+  ndsp thread is 0x18 on the ideal core (0) in both.
 - Azahar (New 3DS, emulated time): 0 dry blocks over 75 s of menus with the CD music (WAV and Ogg),
   slowest game-sound block 3 ms.
 

@@ -253,12 +253,13 @@ void poll_pad() {
 
 // ---------- audio ----------
 // Output blocks per stream, kBlockMs of audio each, queued on the DSP; each stream's thread refills a
-// block as soon as the DSP is done with it. The DirectSound mixer (22050 Hz) keeps 5 queued (100 ms:
-// the latency of the game's sounds); the CD music (44.1 kHz, SD reads and Ogg decoding, ~90 ms to
-// open a track) 12 (240 ms).
+// block as soon as the DSP is done with it. The DirectSound mixer (22050 Hz) keeps 7 queued (140 ms:
+// the latency of the game's sounds; 5, 100 ms, ran dry on hardware when a wake-up came late); the CD
+// music (44.1 kHz, SD reads and Ogg decoding, ~90 ms to open a track) 12 (240 ms).
 constexpr int kBlockMs = 20;
 constexpr int kMaxBlocks = 12;
-int blocks_for(const SDL_AudioSpec &s) { return s.freq >= 44100 ? 12 : 5; }
+bool is_cd_rate(const SDL_AudioSpec &s) { return s.freq >= 44100; }
+int blocks_for(const SDL_AudioSpec &s) { return is_cd_rate(s) ? 12 : 7; }
 SDL_AudioSpec device_spec{SDL_AUDIO_S16LE, 2, 44100};
 float device_gain = 1.f;
 bool ndsp_ready = false, ndsp_tried = false;
@@ -281,6 +282,9 @@ struct SDL_AudioStream {
     int core = -2;
     // statistics (the stream's thread writes, the game thread reads)
     std::atomic<uint32_t> blocks{0}, dry{0}, worst_us{0};
+    // wake-ups: from the DSP frame that woke the thread to its pass (sum / count / worst), and the
+    // longest time between two passes
+    std::atomic<uint32_t> wake_sum_us{0}, wakes{0}, wake_worst_us{0}, gap_worst_us{0};
 };
 
 namespace {
@@ -362,12 +366,36 @@ std::vector<SDL_AudioStream *> bound;      // under streams_mu
 bool is_new3ds = false;
 bool syscore_ok = false;                   // old 3DS: one application thread allowed on core 1
 
+// Wake-ups: ndsp calls frame_callback on its own thread after every DSP frame (~4.9 ms), once the
+// wave buffers' states are read back; it wakes every stream thread (a pulse: all waiters, then reset).
+// The timeout keeps a stream going if the callbacks stop (sleep, the DSP taken by an applet).
+LightEvent dsp_frame;
+std::atomic<uint64_t> dsp_frame_us{0};
+void frame_callback(void *) {
+    dsp_frame_us.store(now_us(), std::memory_order_relaxed);
+    LightEvent_Signal(&dsp_frame);
+}
+
+void max_into(std::atomic<uint32_t> &m, uint32_t v) {
+    if (v > m.load(std::memory_order_relaxed)) m.store(v, std::memory_order_relaxed);
+}
+
 void stream_thread(void *arg) {
     auto *s = static_cast<SDL_AudioStream *>(arg);
+    uint64_t last = now_us();
     while (s->running) {
-        const bool any = service(s);
-        // a block lasts kBlockMs: look again within a quarter of it
-        svcSleepThread(any ? 2000000ll : 5000000ll);
+        service(s);
+        const bool woken = LightEvent_WaitTimeout(&dsp_frame, 10000000ll) == 0;
+        const uint64_t now = now_us();
+        if (woken) {
+            const uint64_t f = dsp_frame_us.load(std::memory_order_relaxed);
+            const uint32_t lat = static_cast<uint32_t>(now > f ? std::min<uint64_t>(now - f, UINT32_MAX) : 0);
+            s->wake_sum_us += lat;
+            s->wakes++;
+            max_into(s->wake_worst_us, lat);
+        }
+        max_into(s->gap_worst_us, static_cast<uint32_t>(std::min<uint64_t>(now - last, UINT32_MAX)));
+        last = now;
     }
 }
 
@@ -398,11 +426,14 @@ bool ndsp_init() {
         return false;
     }
     ndsp_ready = true;
+    LightEvent_Init(&dsp_frame, RESET_PULSE);
+    ndspSetCallback(frame_callback, nullptr);
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspSetOutputCount(1);
     ndspSetMasterVol(device_gain);
     atexit([] {
         stop_all_streams();
+        ndspSetCallback(nullptr, nullptr);
         ndspExit();
     });
     APT_CheckNew3DS(&is_new3ds);
@@ -472,8 +503,20 @@ void audio_report() {
         const uint32_t blocks = s->blocks;
         if (!s->dry && !summary) continue;
         const uint32_t dry = s->dry.exchange(0), worst = s->worst_us.exchange(0);
-        rt::log("audio: channel %d: %u blocks, ran dry %u times since the last report, slowest block %.1f ms of %d\n",
-                s->channel, blocks, dry, worst / 1000.0, kBlockMs);
+        const uint32_t wakes = s->wakes.exchange(0), wake_sum = s->wake_sum_us.exchange(0);
+        const uint32_t wake_worst = s->wake_worst_us.exchange(0), gap = s->gap_worst_us.exchange(0);
+        rt::log("audio: channel %d: %u blocks, ran dry %u times since the last report, slowest block %.1f ms of %d; "
+                "wake-up after a DSP frame %.2f ms (worst %.1f), longest gap %.1f ms (%d x %d ms queued)\n",
+                s->channel, blocks, dry, worst / 1000.0, kBlockMs, wakes ? wake_sum / 1000.0 / wakes : 0.0,
+                wake_worst / 1000.0, gap / 1000.0, s->nblocks, kBlockMs);
+    }
+    if (ndsp_ready && (summary || !bound.empty())) {
+        static u32 last_dropped = 0;
+        const u32 dropped = ndspGetDroppedFrames();
+        if (dropped != last_dropped || summary)
+            rt::log("audio: DSP dropped %lu frames since the last report (%lu frames played)\n",
+                    static_cast<unsigned long>(dropped - last_dropped), static_cast<unsigned long>(ndspGetFrameCount()));
+        last_dropped = dropped;
     }
 }
 }  // namespace n3ds
@@ -654,14 +697,16 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID, SDL_AudioStream *s) {
     }
     // Core: New 3DS, the third core (all streams); old 3DS, the system core for the first stream (the
     // game's sounds, which open first) and the application core for the rest (the CD music: it
-    // mostly waits for the SD card). Priority 0x19: above the game thread (0x2f), below the graphics
+    // mostly waits for the SD card). Priority: above the game thread (0x2f), below the graphics
     // render thread on core 2 (0x18, the highest an application thread may take: its ~4 ms of replay
-    // per frame must not wait behind a CD block's decoding; the queued audio covers 100-240 ms).
-    // 32 KB of stack.
+    // per frame must not wait behind a CD block's decoding; the queued audio covers 140-240 ms). The
+    // game's sounds (0x19) above the CD music (0x1a): threads of one priority never preempt each other,
+    // and a CD block (Ogg decoding, SD reads) can take 10-90 ms. 32 KB of stack.
+    const int prio = is_cd_rate(s->src) ? 0x1a : 0x19;
     s->core = is_new3ds ? 2 : syscore_ok ? 1 : -2;
     s->running = true;
-    s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x19, s->core, false);
-    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, 0x19, s->core = -2, false);
+    s->thread = threadCreate(stream_thread, s, 32 * 1024, prio, s->core, false);
+    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, prio, s->core = -2, false);
     if (!s->thread) {
         s->running = false;
         return SDL_SetError("audio: cannot create the stream's thread");
@@ -671,9 +716,9 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID, SDL_AudioStream *s) {
         std::lock_guard<std::mutex> lock(streams_mu);
         bound.push_back(s);
     }
-    rt::log("audio: stream on DSP channel %d (%s %d ch %d Hz, %d x %d frames, thread on core %d)\n", s->channel,
-            s->src.format == SDL_AUDIO_F32 ? "f32" : "s16", s->src.channels, s->src.freq, s->nblocks, s->block_frames,
-            s->core);
+    rt::log("audio: stream on DSP channel %d (%s %d ch %d Hz, %d x %d frames, thread on core %d, priority 0x%x, "
+            "woken by DSP frames)\n", s->channel, s->src.format == SDL_AUDIO_F32 ? "f32" : "s16", s->src.channels,
+            s->src.freq, s->nblocks, s->block_frames, s->core, prio);
     return true;
 }
 void SDL_UnbindAudioStream(SDL_AudioStream *s) {
