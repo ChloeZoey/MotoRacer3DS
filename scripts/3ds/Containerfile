@@ -1,5 +1,8 @@
 # Build environment for the 3DS port: devkitARM (libctru, citro3d) plus the recompiler's tools.
-FROM docker.io/devkitpro/devkitarm:latest
+# Pinned (2026-12-22: the image the port was built and checked with; libctru 2.7.0, citro3d 1.7.1, whose
+# internals runtime/src/n3ds/gfx3ds.cpp relies on: CMakeLists.txt checks the versions). Move the pin only
+# together with a check of those internals.
+FROM docker.io/devkitpro/devkitarm@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         innoextract python3-venv python3-pip ffmpeg ninja-build file && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/recomp-venv && /opt/recomp-venv/bin/pip install -q pefile==2024.8.26 capstone==5.0.9 pillow

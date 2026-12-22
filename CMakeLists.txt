@@ -317,6 +317,34 @@ set_source_files_properties(${_natives}/native_geom.cpp ${_natives}/native_rende
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(motoracer PRIVATE ${SDL3_TARGET})
 if(NINTENDO_3DS)
+  # gfx3ds.cpp relies on libctru / citro3d internals (the GX queue at offset 0 of __C3D_Context and its
+  # callback at +12, C3Di_RenderQueueWaitDone, libctru calling the newest APT hook first, C3D_FrameEnd's
+  # flags): checked against libctru 2.7.0 and citro3d 1.7.1 only (scripts/3ds/Containerfile pins the
+  # image that has them). The versions come from dkp-pacman's package database. Another version may
+  # build and still misbehave on a console: check those internals, then set MOTORACER_3DS_ANY_LIBS=ON.
+  # (The program also checks the queue at start and turns the hooks off when it looks wrong.)
+  option(MOTORACER_3DS_ANY_LIBS "Build with libctru / citro3d versions other than the checked ones" OFF)
+  set(_n3ds_pkgdb "$ENV{DEVKITPRO}/pacman/var/lib/pacman/local")
+  foreach(_lib_ver "libctru;2.7.0" "citro3d;1.7.1")
+    list(GET _lib_ver 0 _lib)
+    list(GET _lib_ver 1 _want)
+    file(GLOB _found LIST_DIRECTORIES true "${_n3ds_pkgdb}/${_lib}-[0-9]*")
+    if(NOT _found)
+      message(WARNING "3DS: cannot tell the ${_lib} version (no ${_n3ds_pkgdb}/${_lib}-*); checked with ${_want}")
+      continue()
+    endif()
+    list(GET _found 0 _found)
+    get_filename_component(_have "${_found}" NAME)
+    string(REGEX REPLACE "^${_lib}-([^-]+)-.*$" "\\1" _have "${_have}")
+    if(_have VERSION_EQUAL _want)
+      message(STATUS "3DS: ${_lib} ${_have}")
+    elseif(MOTORACER_3DS_ANY_LIBS)
+      message(WARNING "3DS: ${_lib} ${_have}, checked with ${_want} (MOTORACER_3DS_ANY_LIBS)")
+    else()
+      message(FATAL_ERROR "3DS: ${_lib} ${_have} found, the port is checked with ${_want} only "
+                          "(use the pinned scripts/3ds/Containerfile image, or -DMOTORACER_3DS_ANY_LIBS=ON)")
+    endif()
+  endforeach()
   # PICA200 shaders (runtime/src/n3ds/*.v.pica), embedded in the program
   file(GLOB N3DS_SHADERS CONFIGURE_DEPENDS runtime/src/n3ds/*.v.pica)
   if(N3DS_SHADERS)
