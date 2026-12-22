@@ -105,4 +105,16 @@ bannertool makesmdh -s "Moto Racer" -l "Moto Racer (1997), recompiled for the Ni
 mkdir -p "$(dirname "$cia")"
 makerom -f cia -o "$cia" -target t -exefslogo -elf "$work/motoracer.elf" -rsf "$HERE/packaging/3ds/cia.rsf" \
     -icon "$work/icon.icn" -banner "$work/banner.bnr" -DAPP_UNIQUE_ID=$UNIQUE_ID -DAPP_SYSTEM_MODE=$mode
+# The DSP memory must be an IO (uncached) mapping, as hb:ldr gives the .3dsx: kernel capability pair
+# 0xFF81FF00 / 0xFF81FF80 in the exheader (a cacheable "static" end, 0xFF91FF80, made the sound stutter).
+"$PY" -I - "$cia" <<'EOF' || { rm -f "$cia"; exit 1; }
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+a = lambda x: (x + 63) & ~63
+hs, _, _, cs, tks, tms = struct.unpack_from('<IHHIII', d, 0)
+n = a(hs) + a(cs) + a(tks) + a(tms)          # first content: the NCCH (not encrypted)
+caps = struct.unpack_from('<28I', d, n + 0x200 + 0x370)
+if d[n + 0x100:n + 0x104] != b'NCCH' or 0xFF81FF00 not in caps or 0xFF81FF80 not in caps:
+    sys.exit('error: the .cia does not map the DSP memory 1FF00000-1FF7FFFF as IO (packaging/3ds/cia.rsf)')
+EOF
 echo "$cia (title ID 000400000F7D4C00, Old 3DS memory mode $mode)"

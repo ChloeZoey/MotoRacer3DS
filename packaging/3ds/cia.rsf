@@ -114,9 +114,12 @@ AccessControlInfo:
 
 
   # The DSP's shared memory: ndspInit() maps it; without this the .cia data-aborts in ndspSetCounter
-  # (the .3dsx inherits it from the Homebrew Launcher's title).
-  MemoryMapping:
-    - 1FF00000-1FF7FFFF # DSP memory, read-write (ndsp writes its shared state there)
+  # (the .3dsx gets it from Luma's hb:ldr). As IO, i.e. uncached, as hb:ldr and retail titles map it:
+  # ndsp shares its state with the DSP through plain loads and stores. "MemoryMapping" would make it a
+  # static, cacheable range (the DSP saw the writes late: the game's sounds ran dry and the music
+  # stuttered on a New 3DS). Read-write: ndsp writes there (":r" faulted in ndspSetCounter).
+  IORegisterMapping:
+    - 1FF00000-1FF7FFFF # DSP memory, uncached read-write
 
   InterruptNumbers:
 
