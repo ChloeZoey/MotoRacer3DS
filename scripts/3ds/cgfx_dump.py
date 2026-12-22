@@ -181,7 +181,12 @@ class Dump:
         for n, a in sect['shaders']:
             self.p(1, f'SHDR {n} type {self.u32(a):#x}')
         for n, a in sect['lights']:
-            self.p(1, f'CFLT {n} type {self.u32(a):#x}')
+            # pycgfx's CFLT: enabled +0xB4, type +0xB8, ambient / diffuse / specular0 / 1 as floats from
+            # +0xBC, the same as bytes from +0xFC, direction +0x10C
+            cols = [self.fs(a + 0xBC + 16 * i, 4) for i in range(2)]
+            self.p(1, f'CFLT {n} type {self.u32(a):#x} enabled {self.u32(a + 0xB4)} light type '
+                      f'{self.u32(a + 0xB8)} ambient {self.f(cols[0])} diffuse {self.f(cols[1])} '
+                      f'direction {self.f(self.fs(a + 0x10C, 3))}')
         for n, a in sect['scenes']:
             cams = len(self.ptrs(a + 0x18))
             sets = self.ptrs(a + 0x20)

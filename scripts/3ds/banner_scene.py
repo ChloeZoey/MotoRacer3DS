@@ -2,7 +2,8 @@ r"""The HOME Menu banner's scene, made from the player's own game files at build
 is in the repository): one of the game's bikes (its 3D model and textures) and the game's title logo.
 
 Used by home_assets.py (the flat 256x128 banner picture, drawn here by a small software renderer) and
-by cgfx_banner.py (the 3D banner: the same triangles and texture atlas in a CGFX model).
+by cgfx_banner.py (the 3D banner: the bike's triangles and the atlas's paint and wheel parts in a CGFX
+model, the logo as one picture made by logo_picture at its size on the screen).
 
 Game formats (all little-endian; found in the data, checked by drawing them):
 - BKF archive (data/*.BKF): u32 count, count entries of 44 bytes (name[36], u32 offset, u32 size).
@@ -20,8 +21,9 @@ Game formats (all little-endian; found in the data, checked by drawing them):
   from BNK00_00.RAW (paint) and BNK00_01.RAW (wheels). The detailed CORPS.3DF needs the skeleton
   (CORPS.SKL / .PIV and a .ROT pose) and is not used.
 - Title logo: PAGES.BKF TITLEMR\ (Moto Racer) and TITLEGP\ (Moto Racer GP): ELLIPSE, MOTO and RACER
-  are quads in the y-z plane, textured from that folder's BNK00_00.RAW. TITLEMR's MOTO is the
-  motion-blurred one of the intro, so the sharp MOTO is taken from TITLEGP (the same lettering).
+  are quads in the y-z plane, textured from that folder's BNK00_00.RAW. TITLEMR's MOTO and RACER are
+  the motion-blurred ones of the intro, so the sharp letters are taken from TITLEGP (the same
+  lettering; its RACER without the "GP" badge under it), see logo_layers.
 """
 import math
 import os
@@ -181,30 +183,79 @@ def build_scene(game_dir, bike=DEFAULT_BIKE):
             tris.append(([p[0], p[k], p[k + 1]], [uv[0], uv[k], uv[k + 1]], 'bike'))
 
     # the logo: three quads (ellipse at the back, then MOTO, then RACER), in a plane of their own
-    mr = raw_image(get(pages, r'TITLEMR\BNK00_00.RAW'))
-    gp = raw_image(get(pages, r'TITLEGP\BNK00_00.RAW'))
-    pieces = [
-        # name, picture, folder its quad and texel rows come from, atlas box
-        ('ELLIPSE', mr, 'TITLEMR', (256, 154, 256 + 136, 256)),
-        ('MOTO', gp, 'TITLEGP', (256, 0, 512, 113)),
-        ('RACER', mr, 'TITLEMR', (256, 113, 512, 154)),
-    ]
-    for depth, (name, pic, folder, dst) in enumerate(pieces):
-        qv, qp = mesh_3df(get(pages, rf'{folder}\{name}.3DF'))
-        qm = map_polys(get(pages, rf'{folder}\{name}.MAP'))
-        # the first polygon faces the title camera; its texel rectangle is the whole piece
-        m = qm[0]
-        n = len(qp[0])
-        us, vs = m['u'][:n], m['v'][:n]
-        box = (min(us), min(vs), max(us) + 1, max(vs) + 1)
-        conv = _paste_region(atlas, pic, box, dst)
-        # logo plane: x = -z of the title (the title camera looks along +x), y up, a little depth
-        # between the pieces (ellipse behind, the words in front)
-        p = [(-qv[i][2], qv[i][1], depth * 6.0) for i in qp[0]]
-        uv = [conv(us[k] + (0.5 if us[k] == min(us) else 0.5), vs[k] + 0.5) for k in range(n)]
-        for k in range(1, n - 1):
+    dsts = [(256, 154, 256 + 136, 256), (256, 0, 512, 113), (256, 113, 512, 154)]
+    for depth, ((pic, (x0, y0, x1, y1)), dst) in enumerate(zip(logo_layers(pages), dsts)):
+        conv = _paste_region(atlas, pic, (0, 0) + pic.size, dst)
+        # a little depth between the pieces (ellipse behind, the words in front)
+        p = [(x0, y0, depth * 6.0), (x1, y0, depth * 6.0), (x1, y1, depth * 6.0), (x0, y1, depth * 6.0)]
+        e = 1e-3
+        uv = [conv(e, e), conv(pic.width - e, e), conv(pic.width - e, pic.height - e), conv(e, pic.height - e)]
+        for k in (1, 2):
             tris.append(([p[0], p[k], p[k + 1]], [uv[0], uv[k], uv[k + 1]], 'logo'))
     return Scene(tris, atlas)
+
+
+# The logo's pieces. TITLEMR (Moto Racer) has the higher-resolution ellipse, but its MOTO and RACER are the
+# intro's motion-blurred ones (horizontal streaks); TITLEGP (Moto Racer GP) has the same lettering sharp,
+# its RACER with "GP" and a dither streak under the C-E-R. So: TITLEMR's ellipse; TITLEGP's MOTO (same
+# quad as TITLEMR's); TITLEGP's RACER letters (rows 207-248; below row 240 only the R's tail, left of
+# column 99, is lettering) on TITLEMR's RACER quad (the GP letters are drawn a little flatter there).
+GP_RACER_ROWS = (207, 249)
+GP_RACER_TAIL = (240, 99)       # from this row on, columns from here on are the "GP" badge
+
+
+def _piece(pages, folder, name):
+    """(picture texels box, logo-plane rectangle (x0, y_top, x1, y_bottom)) of one logo quad."""
+    qv, qp = mesh_3df(get(pages, rf'{folder}\{name}.3DF'))
+    m = map_polys(get(pages, rf'{folder}\{name}.MAP'))[0]     # the polygon facing the title camera
+    n = len(qp[0])
+    us, vs = m['u'][:n], m['v'][:n]
+    # logo plane: x = -z of the title (the title camera looks along +x), y up
+    pts = [(-qv[i][2], qv[i][1]) for i in qp[0]]
+    tl = pts[min(range(n), key=lambda k: us[k] + vs[k])]
+    br = pts[max(range(n), key=lambda k: us[k] + vs[k])]
+    return (min(us), min(vs), max(us) + 1, max(vs) + 1), (tl[0], tl[1], br[0], br[1])
+
+
+def logo_layers(pages):
+    """The title logo, back to front: [(RGBA picture, (x0, y_top, x1, y_bottom) in the logo plane)]."""
+    mr = raw_image(get(pages, r'TITLEMR\BNK00_00.RAW'))
+    gp = raw_image(get(pages, r'TITLEGP\BNK00_00.RAW'))
+    box, rect = _piece(pages, 'TITLEMR', 'ELLIPSE')
+    out = [(mr.crop(box), rect)]
+    box, rect = _piece(pages, 'TITLEGP', 'MOTO')
+    out.append((gp.crop(box), rect))
+    (bx0, by0, bx1, by1), (x0, y0, x1, y1) = _piece(pages, 'TITLEMR', 'RACER')
+    # TITLEMR's letters start one row below its quad's top
+    y0 += (y1 - y0) / (by1 - by0)
+    racer = gp.crop((0, GP_RACER_ROWS[0], 256, GP_RACER_ROWS[1]))
+    racer.paste((0, 0, 0, 0), (GP_RACER_TAIL[1], GP_RACER_TAIL[0] - GP_RACER_ROWS[0], 256, racer.height))
+    out.append((racer, (x0, y0, x1, y1)))
+    return out
+
+
+def logo_picture(pages, width):
+    """The whole logo as one RGBA picture `width` pixels wide (alpha 0 or 255: the colour key), made
+    from the layers at 4x and brought down with premultiplied alpha (no dark fringes)."""
+    layers = logo_layers(pages)
+    lx0 = min(r[0] for _, r in layers)
+    lx1 = max(r[2] for _, r in layers)
+    ly0 = max(r[1] for _, r in layers)
+    ly1 = min(r[3] for _, r in layers)
+    s = width / (lx1 - lx0)
+    height = int(math.ceil((ly0 - ly1) * s))
+    ss = 4
+    canvas = Image.new('RGBA', (width * ss, height * ss), (0, 0, 0, 0))
+    for pic, (x0, y0, x1, y1) in layers:
+        a = (round((x0 - lx0) * s * ss), round((ly0 - y0) * s * ss))
+        b = (round((x1 - lx0) * s * ss), round((ly0 - y1) * s * ss))
+        piece = pic.convert('RGBa').resize((b[0] - a[0], b[1] - a[1]), Image.LANCZOS).convert('RGBA')
+        layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
+        layer.paste(piece, a)
+        canvas = Image.alpha_composite(canvas, layer)
+    out = canvas.convert('RGBa').resize((width, height), Image.LANCZOS).convert('RGBA')
+    out.putalpha(out.getchannel('A').point(lambda v: 255 if v >= 128 else 0))
+    return out, (lx0, ly0, lx1, ly1)
 
 
 def bounds(tris, group):
@@ -308,11 +359,22 @@ def flat_banner(scene, w=256, h=128, yaw_deg=-35.0):
 def dither4(im):
     """Ordered dithering to 4 bits per channel (bannertool stores the picture as RGBA4444, which would
     band the gradient); each value becomes n * 17, which RGBA4444 keeps exactly."""
+    return dither(im.convert('RGB'), 4)
+
+
+def dither(im, bits):
+    """Ordered (4x4 Bayer) dithering of the colour channels to `bits` bits; each value becomes the one the
+    GPU makes of the n stored (n * 255 / (2^bits - 1), whose top bits are n). Alpha is left alone."""
     bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-    out = im.convert('RGB').copy()
+    top = (1 << bits) - 1
+    lut = [round(n * 255 / top) for n in range(top + 1)]
+    out = im.copy()
     px = out.load()
+    nc = 3
     for y in range(out.height):
         for x in range(out.width):
             t = (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16 - 0.5
-            px[x, y] = tuple(max(0, min(15, int(c / 17 + t + 0.5))) * 17 for c in px[x, y])
+            c = px[x, y]
+            q = tuple(lut[max(0, min(top, int(v * top / 255 + t + 0.5)))] for v in c[:nc])
+            px[x, y] = q + tuple(c[nc:])
     return out
