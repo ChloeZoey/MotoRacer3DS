@@ -167,6 +167,23 @@ void finish_texels(T *px, uint32_t w, uint32_t h, uint32_t tw, uint32_t th, Fmt<
     for (uint32_t y = h; y < th; y++) memcpy(px + y * tw, px + (h - 1) * tw, sizeof(T) * tw);
 }
 
+// MOTORACER_3DS_TEX_DUMP=1 (dev): every converted texture, as converted (before tiling), to
+// sdmc:/3ds/MotoRacer/tex_<n>.raw: "W H TW TH FMT KEYED CKEY_LO CKEY_HI\n" then TW x TH texels (2 or 4 bytes).
+template <typename T>
+void dump_texels(const void *id, const Surface *s, const T *px, uint32_t tw, uint32_t th, int fmt) {
+    static const bool on = getenv("MOTORACER_3DS_TEX_DUMP") != nullptr;
+    if (!on) return;
+    static uint32_t n = 0;
+    char path[64];
+    snprintf(path, sizeof path, "sdmc:/3ds/MotoRacer/tex_%04lu.raw", static_cast<unsigned long>(n++));
+    if (FILE *f = fopen(path, "wb")) {
+        fprintf(f, "%u %u %u %u %d %d %u %u\n", s->w, s->h, tw, th, fmt, s->ckey_src ? 1 : 0, s->ckey_lo, s->ckey_hi);
+        fwrite(px, sizeof(T), static_cast<size_t>(tw) * th, f);
+        fclose(f);
+        log("3ds d3d: texture %p dumped to %s\n", id, path);
+    }
+}
+
 template <typename T>
 void tile_into(const T *px, uint32_t tw, uint32_t th, T *out) {
     for (uint32_t y = 0; y < th; y++) {
@@ -181,9 +198,14 @@ void tile_into(const T *px, uint32_t tw, uint32_t th, T *out) {
 constexpr uint32_t VRAM_RESERVE = 256u << 10;
 TexData *to_vram(TexData *d) {
     GSPGPU_FlushDataCache(d->tex.data, d->tex.size);
-    if (!tex_vram() || vramSpaceFree() < d->tex.size + VRAM_RESERVE) return d;
-    void *v = vramAlloc(d->tex.size);
-    if (!v) return d;
+    if (!tex_vram()) return d;
+    void *v = vramSpaceFree() < d->tex.size + VRAM_RESERVE ? nullptr : vramAlloc(d->tex.size);
+    if (!v) {
+        static uint32_t full = 0;
+        if (full++ < 4) log("3ds d3d: VRAM full (%u KB free): a %ux%u texture stays in linear memory\n",
+                            static_cast<unsigned>(vramSpaceFree() >> 10), d->tex.width, d->tex.height);
+        return d;
+    }
     vram_pending.push_back({d->tex.data, v, d->tex.size});
     d->tex.data = v;   // C3D_TexDelete frees VRAM by address
     return d;
@@ -242,6 +264,7 @@ TexData *convert(Surface *s) {
         }
         finish_texels<uint16_t>(px.data(), s->w, s->h, tw, th,
                                 keyed ? Fmt<uint16_t>{1, 0xFFFE} : Fmt<uint16_t>{0, 0xFFFF});
+        dump_texels<uint16_t>(d, s, px.data(), tw, th, fmt);
         tile_into<uint16_t>(px.data(), tw, th, static_cast<uint16_t *>(d->tex.data));
         return to_vram(d);
     }
@@ -262,6 +285,7 @@ TexData *convert(Surface *s) {
             for (uint32_t x = 0; x < s->w; x++) o[x] = pal[row[x]];
         }
         finish_texels<uint32_t>(px.data(), s->w, s->h, tw, th, {keyed ? 0xFFu : 0u, 0xFFFFFF00u});
+        dump_texels<uint32_t>(d, s, px.data(), tw, th, fmt);
         tile_into<uint32_t>(px.data(), tw, th, static_cast<uint32_t *>(d->tex.data));
         return to_vram(d);
     }
@@ -293,6 +317,7 @@ TexData *convert(Surface *s) {
                           : fmt == GPU_RGBA5551 ? Fmt<uint16_t>{static_cast<uint16_t>(d->alpha ? 1 : 0), 0xFFFE}
                                                 : Fmt<uint16_t>{0, 0xFFFF};
     finish_texels<uint16_t>(px.data(), s->w, s->h, tw, th, f);
+    dump_texels<uint16_t>(d, s, px.data(), tw, th, fmt);
     tile_into<uint16_t>(px.data(), tw, th, static_cast<uint16_t *>(d->tex.data));
     return to_vram(d);
 }
@@ -963,14 +988,17 @@ void dump_cmds(bool race) {
         const Cmd &c = cmds[i];
         if (c.kind != Cmd::Draw) { log("  %3zu %s flags %u argb %08x depth %g\n", i, c.kind == Cmd::Clear ? "CLEAR" : "UPLOAD", c.flags, c.argb, c.depth); continue; }
         float sz0 = 1e9f, sz1 = -1e9f, r0 = 1e9f, r1 = -1e9f, bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+        float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f;
         for (uint32_t k = 0; k < c.count; k++) {
             const TLVertex &v = c.verts[c.idx[k]];
             sz0 = std::min(sz0, v.sz); sz1 = std::max(sz1, v.sz); r0 = std::min(r0, v.rhw); r1 = std::max(r1, v.rhw);
             bx0 = std::min(bx0, v.sx); bx1 = std::max(bx1, v.sx); by0 = std::min(by0, v.sy); by1 = std::max(by1, v.sy);
+            u0 = std::min(u0, v.tu); u1 = std::max(u1, v.tu); v0 = std::min(v0, v.tv); v1 = std::max(v1, v.tv);
         }
-        log("  %3zu tri %3u box %5.1f..%5.1f x %5.1f..%5.1f sz %.6f..%.6f rhw %.4f..%.4f hud %d scr %d bot %d el %d tex %p | "
-            "z %u%u f%u bl %u %u/%u at %u/%u cull %u tmb %u ck %u filt %u%u cl %u\n",
-            i, c.count / 3, bx0, bx1, by0, by1, sz0, sz1, r0, r1, c.hud, c.screen, c.bottom, c.elem, (void *)c.tex,
+        log("  %3zu tri %3u box %5.1f..%5.1f x %5.1f..%5.1f sz %.6f..%.6f rhw %.4f..%.4f hud %d scr %d bot %d el %d tex %p",
+            i, c.count / 3, bx0, bx1, by0, by1, sz0, sz1, r0, r1, c.hud, c.screen, c.bottom, c.elem, (void *)c.tex);
+        if (c.tex) log(" %ux%u fmt %d uv %.3f..%.3f x %.3f..%.3f", c.tex->w, c.tex->h, static_cast<int>(c.tex->tex.fmt), u0, u1, v0, v1);
+        log(" | z %u%u f%u bl %u %u/%u at %u/%u cull %u tmb %u ck %u filt %u%u cl %u\n",
             c.st.zen, c.st.zwrite, c.st.zfunc, c.st.blend, c.st.src, c.st.dst, c.st.atest, c.st.aref, c.st.cull, c.st.tmb, c.st.ckey, c.st.mag, c.st.min, c.st.clamp);
         // MOTORACER_3DS_DUMP_VERTS=1: every draw's vertices; =2: only the HUD-depth draws'
         static const int verts = getenv("MOTORACER_3DS_DUMP_VERTS") ? atoi(getenv("MOTORACER_3DS_DUMP_VERTS")) : 0;
