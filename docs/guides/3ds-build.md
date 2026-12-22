@@ -133,8 +133,8 @@ Options (environment variables before `./setup.sh --3ds`):
 | `N3DS_MUSIC=none` | no CD music |
 | `N3DS_CIA=1` | also the installable `.cia` |
 | `N3DS_BANNER_SOUND=<sample>` | `.cia` banner sound: another announcer line of `data/SFX.BKF`, by name or number (default `LETSGO`; e.g. `GO`, `YEEHAAA`, `WELLDONE`, `TITLE`; list them with `python3 -I scripts/3ds/home_assets.py sounds <game dir>`), `cd` for a few seconds of CD track 02 (`N3DS_BANNER_TRACK=NN`, `N3DS_BANNER_AT=<s>`), `none` for silence |
-| `N3DS_BANNER_ART=<art>` | `.cia` banner picture: `bike` (default: the title logo and the superbike), `bike=ktm` (or `ktmpkt`, `speedpkt`: another bike), `plain` (the game icon on a dark band) |
-| `N3DS_BANNER=3d` | `.cia` **experimental 3D banner**, not yet tried on a console: the bike turns slowly under the title logo, with stereo depth (downloads pycgfx, pinned and checksum-verified; falls back to the flat banner when it cannot be made). If the HOME Menu freezes on the title, uninstall it from FBI or GodMode9 (Luma: hold START at boot) and build without it |
+| `N3DS_BANNER_ART=<art>` | `.cia` banner picture: `bike` (default: the title logo and the superbike), `bike=ktm` (or `ktmpkt`, `speedpkt`: another bike), `plain` (the game's Windows icon on a dark band) |
+| `N3DS_BANNER=3d` | `.cia` **experimental 3D banner. ⚠️ DANGER: an earlier version FROZE THE WHOLE CONSOLE on a New 3DS as soon as the title was highlighted, and only holding POWER got out of it.** The cause is not known and the current version has never been on a console; leave this off unless you accept another forced power-off. (The bike turns slowly under the title logo, with stereo depth; downloads pycgfx, pinned and checksum-verified; falls back to the flat banner when it cannot be made.) If it freezes: hold POWER, then boot holding START (Luma) into GodMode9 or FBI and uninstall title `000400000F7D4C00` before the HOME Menu shows it again |
 | `N3DS_O3DS_MODE=80MB` | `.cia` on an Old 3DS: the larger memory mode (default 64MB; 80MB leaves the HOME Menu less memory, so some applets do not open over the game) |
 
 ## Troubleshooting

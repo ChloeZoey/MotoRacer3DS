@@ -80,16 +80,30 @@ nothing of the game is in the repository or a release.
   rot_y linear 0..-2pi). Following the hardware-tested ClouDS Music banner and the GBAtemp 3D-banner
   guide: rigid meshes only (soft skinning froze the HOME Menu while Azahar drew it), `mesh_node_name`
   set, matte materials (no specular), RGBA4 textures <= 256 (RGBA8 does not work there), CGFX <= 512 KiB
-  (checked), alpha test for the colour key. bannertool packs it (`makebanner -ci`). Status: not run
-  here (auto mode would not run the downloaded converter), so neither the CGFX output nor the
-  HOME Menu has been checked; Azahar draws banners only with the real HOME Menu (system files from a
-  console). A banner that breaks the HOME Menu freezes it when the title is highlighted: uninstall the
-  title with FBI / GodMode9.
+  (checked), alpha test for the colour key. bannertool packs it (`makebanner -ci`).
+  **Hardware result 2026-12-22: the first layout FROZE THE WHOLE New 3DS** when the title was
+  highlighted (forced power-off). That CGFX (336 KB) was compared with `scripts/3ds/cgfx_dump.py`
+  against the one pycgfx banner known to work on hardware (ClouDS Music's `banner_3d/banner.cgfx`, same
+  pycgfx, same post-conversion patches) and bannertool's flat template. No outright defect was found:
+  no index past its vertex count, no skin streams or skinning mode, `COMMON` model and CANM, every
+  `mesh_node_name` set, RGBA4 textures, `DefaultShader` references, same material / TEV / alpha test
+  / animation-group / light / LUT setup, StepLinear64 linear curves of the same form as ClouDS's, CGFX
+  under 512 KiB. What differed: (1) bones Scene root -> world (meshes, animated) + name, where ClouDS
+  has Scene root -> COMMON -> name, world (still) -> one mesh node each (animated); (2) two meshes on
+  one bone with the same SOBJ name (pycgfx names a mesh after the last material it created); (3) two
+  256x256 RGBA4 textures (256 KiB) where ClouDS has 48 KiB; (4) a full turn over 720 frames (ClouDS:
+  small sways over 72); (5) a mono CWAV, which 3dbrew says must be stereo ("or the model may fail to
+  load"); ClouDS's is stereo (the owner's Folio CIA uses a mono one, with a flat banner). (1)-(3) and (5)
+  are now changed (Scene root -> COMMON -> name, world -> body, wheels; unique mesh names; 128x128
+  textures; stereo banner sound for every banner); (4) is kept. None of them is a proven cause, so the
+  new 3D layout has not been handed out for a console test: 3D stays opt-in with loud warnings in
+  cia.sh and the guide. Recovery: hold POWER, boot into GodMode9 / FBI (Luma: START at boot),
+  uninstall `000400000F7D4C00`.
 - Banner sound: `home_assets.py sound` takes a sample out of `data/SFX.BKF` (250 RIFF WAVs: u32 count,
   44-byte entries of name[36] + offset + size; a file starting with `r` has its 0x24-byte header, its
   8-byte data chunk header and its PCM each scrambled, byte i lowered by `((0xF8 - i) << 2) & 0xFF`;
   the game's reader is `0x440d30`, the unscrambling `0x440d00`). cia.sh cuts its leading silence,
-  resamples it to 22.05 kHz mono 16-bit, at most 2.9 s, and bannertool makes the CWAV (PCM16). Default
+  resamples it to 22.05 kHz 16-bit stereo (mono before 2026-12-22; 3dbrew asks for 2 channels), at most 2.9 s, and bannertool makes the CWAV (PCM16). Default
   `16_BITS\VOICES\MENU\LETSGO.WAV` ("Let's go!", 1.32 s; 1.16 s in the banner): picked by name and
   envelope (two syllable bursts with a decaying tail), not by ear. `N3DS_BANNER_SOUND=<name|index>`
   picks another (16-bit copy first), `cd` the old CD-track excerpt, `none` silence; a missing sample

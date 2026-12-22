@@ -12,9 +12,13 @@
 # Options (environment):
 #   N3DS_O3DS_MODE=64MB|80MB|96MB   Old 3DS memory mode (default 64MB, see packaging/3ds/cia.rsf)
 #   N3DS_BANNER=2d|3d               2d (default): a flat 256x128 picture (bannertool's own CGFX);
-#                                   3d (experimental, not yet tried on a console): a CGFX scene with the
-#                                   game's bike turning under the title logo (scripts/3ds/cgfx_banner.py,
-#                                   pycgfx from get_cia_tools.sh); the 2d banner when it cannot be made
+#                                   3d: a CGFX scene with the game's bike turning under the title logo
+#                                   (scripts/3ds/cgfx_banner.py, pycgfx from get_cia_tools.sh); the 2d
+#                                   banner when it cannot be made.
+#                                   !!! DANGER: the first 3d banner FROZE THE WHOLE CONSOLE on a New 3DS
+#                                   !!! the moment the title was highlighted (forced power-off). The
+#                                   !!! cause is unknown; the current layout has never been on a console.
+#                                   !!! Do not use it unless you accept another hard power-off.
 #   N3DS_BANNER_ART=bike|plain      the 2d picture: the title logo and a bike (default) or the game
 #                                   icon on a dark band; bike=<speed|ktm|ktmpkt|speedpkt> picks the bike
 #                                   (also for 3d)
@@ -26,7 +30,7 @@
 #   N3DS_BANNER_AT=<seconds>        with N3DS_BANNER_SOUND=cd: where in the track it starts (default 8)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -eq 3 ] || { sed -n '2,27p' "$0" >&2; exit 2; }
+[ $# -eq 3 ] || { sed -n '2,30p' "$0" >&2; exit 2; }
 build=$1 game=$2 cia=$3
 for t in makerom bannertool ffmpeg; do
     command -v $t >/dev/null 2>&1 || { echo "error: $t not found (scripts/3ds/get_cia_tools.sh)" >&2; exit 1; }
@@ -54,6 +58,8 @@ case ${N3DS_BANNER:-2d} in
 3d)
     bike=; [[ $art == bike=* ]] && bike=${art#bike=}
     pycgfx=${PYCGFX:-$(dirname "$(command -v bannertool)")/pycgfx}
+    echo "WARNING: N3DS_BANNER=3d is experimental: an earlier 3D banner froze the whole console on a" >&2
+    echo "WARNING: New 3DS when the title was highlighted (forced power-off). Use 2d unless you accept that." >&2
     if "$PY" -I "$HERE/scripts/3ds/cgfx_banner.py" "$pycgfx" "$game" "$work/banner.cgfx" "$bike"; then
         banner_args=(-ci "$work/banner.cgfx")
     else
@@ -66,18 +72,19 @@ if [ ${#banner_args[@]} -eq 0 ]; then
     banner_args=(-i "$work/banner.png")
 fi
 
-# banner sound: at most ~3 s (longer is cut by the HOME Menu), 16-bit PCM; mono 22.05 kHz keeps it small.
+# banner sound: at most ~3 s (longer is cut by the HOME Menu), 16-bit PCM, 22.05 kHz, two channels
+# (3dbrew's CBMD page: a banner CWAV must have 2 channels; Nintendo's and ClouDS Music's are stereo).
 # Default: a line of the game's announcer from data/SFX.BKF (scripts/3ds/home_assets.py sound), its
 # leading silence cut. Silent when the sample or track is missing.
 sound=${N3DS_BANNER_SOUND:-LETSGO}
-silent() { ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=22050:cl=mono -t 1 -c:a pcm_s16le "$work/banner.wav"; }
+silent() { ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=22050:cl=stereo -t 1 -c:a pcm_s16le "$work/banner.wav"; }
 case $sound in
 none) silent ;;
 cd)
     track=${N3DS_BANNER_TRACK:-02} at=${N3DS_BANNER_AT:-8}
     if [ -f "$game/$track.wav" ]; then
         ffmpeg -nostdin -loglevel error -y -ss "$at" -t 2.9 -i "$game/$track.wav" \
-            -af 'afade=t=in:d=0.3,afade=t=out:st=2.3:d=0.6' -ac 1 -ar 22050 -c:a pcm_s16le "$work/banner.wav"
+            -af 'afade=t=in:d=0.3,afade=t=out:st=2.3:d=0.6' -ac 2 -ar 22050 -c:a pcm_s16le "$work/banner.wav"
     else
         echo "warning: no CD track $track.wav, silent banner" >&2; silent
     fi ;;
@@ -85,7 +92,7 @@ cd)
     if "$PY" -I "$HERE/scripts/3ds/home_assets.py" sound "$game" "$work/voice.wav" "$sound" &&
         ffmpeg -nostdin -loglevel error -y -i "$work/voice.wav" -t 2.9 \
             -af 'silenceremove=start_periods=1:start_threshold=-50dB,afade=t=out:st=2.6:d=0.3,apad=pad_dur=0.15' \
-            -ac 1 -ar 22050 -c:a pcm_s16le "$work/banner.wav"; then :
+            -ac 2 -ar 22050 -c:a pcm_s16le "$work/banner.wav"; then :
     else
         echo "warning: no banner sound \"$sound\", silent banner" >&2; silent
     fi ;;

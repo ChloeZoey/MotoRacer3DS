@@ -10,18 +10,28 @@ instead of a glTF file and that package, this script hands it the same object mo
 (GltfShim: only the fields the converter reads). bannertool then packs the CGFX and the sound into the
 banner (makebanner -ci), as it does with its own flat CGFX.
 
+WARNING: this banner FROZE THE WHOLE CONSOLE on a New 3DS (2026-12-22, the first layout: a turning
+"world" mesh bone with two meshes, two 256x256 textures) as soon as the title was highlighted, and
+only a forced power-off got out of it. The cause is not known. The layout was then brought to the
+structure of the one pycgfx banner known to work on hardware (ClouDS Music's banner.cgfx); that
+version has never been on a console. Keep N3DS_BANNER=2d unless you can afford a hard power-off.
+
 Scene, in the HOME Menu banner camera's space (pycgfx's banner-camera.gltf: at (0, 1, 44.786), looking
-down -z, 30 degree vertical field of view, 5:3, so about 40 x 24 units at z = 0):
-- bone "name": the title logo (ellipse, MOTO, RACER), its placement baked into the vertices, the bone
-  at identity and a Y-axis billboard, as in the hardware-tested ClouDS Music banner (and Nintendo's
-  own); a little in front of z = 0, so it comes out of the screen with the 3D slider up;
-- bone "world": the bike, turning about its vertical axis (one turn in TURN_SECONDS, looping), a rigid
-  bone transform animation.
+down -z, 30 degree vertical field of view, 5:3, so about 40 x 24 units at z = 0), the bones as in
+ClouDS Music's banner: Scene root -> COMMON -> name, world -> body, wheels:
+- "name": the title logo (ellipse, MOTO, RACER), its placement baked into the vertices, the bone at
+  identity and a Y-axis billboard (as in ClouDS Music's and Nintendo's banners); a little in front of
+  z = 0, so it comes out of the screen with the 3D slider up;
+- "world": empty and still, at the bike's place;
+- "body" / "wheels": the bike's triangles textured from the paint page / the wheel page, one mesh
+  each, each turned about its vertical axis by the CANM (one turn in TURN_SECONDS, looping), rigid
+  bone transforms (ordinary Transform members, as ClouDS Music's).
 What the HOME Menu is known to need or to choke on (ClouDS Music's convert_banner_cgfx.py, the GBAtemp
 3D banner guide, pycgfx): the model and the skeletal animation both named COMMON; rigid meshes only
 (soft skinning froze the HOME Menu on hardware although Azahar drew it); each mesh's mesh_node_name
-set; RGBA4 textures of at most 256x256 (RGBA8 is broken there); the CGFX at most 512 KiB; matte
-materials (pycgfx's specular term washes the textures out). All of that is done and checked here.
+set; RGBA4 textures (RGBA8 is broken there), kept small here (TEX_SIZE); the CGFX at most 512 KiB;
+matte materials (pycgfx's specular term washes the textures out). All of that is done and checked
+here; scripts/3ds/cgfx_dump.py prints the result for a comparison with a known-good banner.
 Exits with status 2 when something is missing (the caller then makes the flat banner).
 """
 import importlib
@@ -42,6 +52,8 @@ BIKE_CENTER = (0.0, -3.9, -1.0)
 LOGO_WIDTH = 19.0
 LOGO_CENTER = (0.0, 7.4, 2.5)
 MAX_CGFX = 0x80000       # the HOME Menu does not load a larger CGFX
+TEX_SIZE = 128           # each texture (the proven banner's are 128x64 and 128x128)
+BIKE_NODES = (('body', 0), ('wheels', 1))   # rigid mesh nodes of the bike: (name, atlas half)
 
 
 class G:
@@ -115,9 +127,14 @@ def layout(scene):
 
 
 def build_gltf(scene):
-    """The scene as a glTF object model: two mesh nodes, two textures (pycgfx keeps <= 256x256)."""
+    """The scene as a glTF object model, laid out like the hardware-tested ClouDS Music banner: an empty
+    COMMON root node; under it the logo node "name" (first) and an empty, unanimated "world" node at
+    the bike's place; under "world" one rigid mesh node per material ("body": the paint page,
+    "wheels": the wheel / logo page), the nodes the animation turns. One mesh and one material per
+    node, so every SOBJ mesh has its own name and bone. Textures TEX_SIZE square (RGBA4)."""
     g = GltfShim()
     halves = [scene.atlas.crop((0, 0, 256, 256)), scene.atlas.crop((256, 0, 512, 256))]
+    halves = [h.resize((TEX_SIZE, TEX_SIZE), banner_scene.Image.LANCZOS) for h in halves]
     tex = [g.texture('BikePaint', halves[0]), g.texture('LogoWheel', halves[1])]
     for k, name in enumerate(('mt_paint', 'mt_logo')):
         g.model.materials.append(G(
@@ -125,29 +142,40 @@ def build_gltf(scene):
             pbrMetallicRoughness=G(baseColorTexture=G(index=tex[k], texCoord=0), roughnessFactor=1.0,
                                    metallicFactor=0.0)))
     place = layout(scene)
-    for group, node, translation in (('bike', 'world', BIKE_CENTER), ('logo', 'name', None)):
-        prims = []
-        for half in (0, 1):          # the texture: left half of the atlas or right half
-            pos, nrm, uv = [], [], []
-            for pts, uvs, grp in scene.tris:
-                if grp != group or ((uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3 >= 256) != bool(half):
-                    continue
-                p = [place(group, q) for q in pts]
-                n = _normal(p)
-                for q, (u, v) in zip(p, uvs):
-                    pos.append(q)
-                    nrm.append(n)
-                    uv.append(((u - 256 * half) / 256.0, v / 256.0))   # glTF: v from the top
-            if not pos:
-                continue
-            attrs = G(POSITION=g.accessor('3f', 'VEC3', pos), NORMAL=g.accessor('3f', 'VEC3', nrm),
-                      TEXCOORD_0=g.accessor('2f', 'VEC2', uv))
-            prims.append(G(attributes=attrs, indices=g.accessor('H', 'SCALAR', list(range(len(pos)))),
-                           material=half, mode=4))
-        g.model.meshes.append(G(name=node, primitives=prims))
-        g.model.nodes.append(G(name=node, mesh=len(g.model.meshes) - 1,
+
+    def node(name, children=None, mesh=None, translation=None):
+        g.model.nodes.append(G(name=name, mesh=mesh, children=children,
                                translation=list(translation) if translation else None))
-        g.model.scenes[0].nodes.append(len(g.model.nodes) - 1)
+        return len(g.model.nodes) - 1
+
+    def mesh_node(name, group, half):
+        pos, nrm, uv = [], [], []
+        for pts, uvs, grp in scene.tris:
+            if grp != group or ((uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3 >= 256) != bool(half):
+                continue
+            p = [place(group, q) for q in pts]
+            n = _normal(p)
+            for q, (u, v) in zip(p, uvs):
+                pos.append(q)
+                nrm.append(n)
+                uv.append(((u - 256 * half) / 256.0, v / 256.0))   # glTF: v from the top
+        if not pos:
+            return None
+        attrs = G(POSITION=g.accessor('3f', 'VEC3', pos), NORMAL=g.accessor('3f', 'VEC3', nrm),
+                  TEXCOORD_0=g.accessor('2f', 'VEC2', uv))
+        prim = G(attributes=attrs, indices=g.accessor('H', 'SCALAR', list(range(len(pos)))),
+                 material=half, mode=4)
+        g.model.meshes.append(G(name=name, primitives=[prim]))
+        return node(name, mesh=len(g.model.meshes) - 1)
+
+    if any(grp == 'logo' and (uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3 < 256 for _, uvs, grp in scene.tris):
+        raise RuntimeError('the logo uses the paint page')
+    logo = mesh_node('name', 'logo', 1)
+    parts = [n for n in (mesh_node(nm, 'bike', half) for nm, half in BIKE_NODES) if n is not None]
+    if logo is None or not parts:
+        raise RuntimeError('no logo or no bike triangles')
+    world = node('world', children=parts, translation=BIKE_CENTER)
+    g.model.scenes[0].nodes.append(node('COMMON', children=[logo, world]))
     return g
 
 
@@ -221,9 +249,14 @@ def build_cgfx(pycgfx_root, game_dir, bike=banner_scene.DEFAULT_BIKE):
     # rigid meshes, each bound to its bone by name; no skinning anywhere
     for mesh in model.meshes.data.contents:
         node = mesh.name.split('_')[0]
-        if node not in ('world', 'name'):
+        if node not in ('name',) + tuple(n for n, _ in BIKE_NODES):
             raise RuntimeError(f'mesh {mesh.name} has no node')
         mesh.mesh_node_name = node
+    names = [m.name for m in model.meshes.data.contents]
+    if len(set(names)) != len(names):
+        raise RuntimeError(f'mesh names not unique: {names}')
+    if model.skeleton.bones['COMMON'] is None or model.skeleton.bones['world'] is None:
+        raise RuntimeError('no COMMON / world bone')
     for shape in model.shapes.data.contents:
         for ps in shape.primitive_sets.data.contents:
             if ps.skinning_mode != 0:
@@ -233,21 +266,26 @@ def build_cgfx(pycgfx_root, game_dir, bike=banner_scene.DEFAULT_BIKE):
                 if s.usage in (VertexAttributeUsage.BoneIndex, VertexAttributeUsage.BoneWeight):
                     raise RuntimeError(f'{shape.name}: skin attributes')
 
-    # the turn: an ordinary transform (all nine values; the y rotation going once round), looping
+    # the turn: an ordinary transform of each bike mesh node (all nine values; the y rotation going
+    # once round; "world", their parent, holds the place), looping
     frames = TURN_SECONDS * 60
     anim = CANM()
     anim.name = 'COMMON'
     anim.target_animation_group_name = 'SkeletalAnimation'
     anim.frame_size = frames
     anim.looping = True
-    bone = CANMBoneTransform()
-    bone.bone_path = 'world'
-    bone.scale_x, bone.scale_y, bone.scale_z = (_const_curve(1.0, frames) for _ in range(3))
-    bone.rot_x, bone.rot_z = _const_curve(0.0, frames), _const_curve(0.0, frames)
     steps = 24
-    bone.rot_y = _curve([(frames * k / steps, -2 * math.pi * k / steps) for k in range(steps + 1)], frames)
-    bone.pos_x, bone.pos_y, bone.pos_z = (_const_curve(c, frames) for c in BIKE_CENTER)
-    anim.member_animations_data.add(bone.bone_path, bone)
+    for name, _ in BIKE_NODES:
+        if model.skeleton.bones[name] is None:
+            continue
+        bone = CANMBoneTransform()
+        bone.bone_path = name
+        bone.scale_x, bone.scale_y, bone.scale_z = (_const_curve(1.0, frames) for _ in range(3))
+        bone.rot_x, bone.rot_z = _const_curve(0.0, frames), _const_curve(0.0, frames)
+        bone.rot_y = _curve([(frames * k / steps, -2 * math.pi * k / steps) for k in range(steps + 1)],
+                            frames)
+        bone.pos_x, bone.pos_y, bone.pos_z = (_const_curve(0.0, frames) for _ in range(3))
+        anim.member_animations_data.add(bone.bone_path, bone)
     cg.data.skeletal_animations.add(anim.name, anim)
 
     data = pyc.write(cg)
