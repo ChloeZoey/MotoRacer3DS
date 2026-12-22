@@ -110,7 +110,10 @@ directly). Each console needs this build and its own copy of the game files.
 In these menus the D-pad moves the highlight between everything on the page (Games list rows, the
 track / laps / features arrows, rider rows, the buttons) and A presses it, as a click would. B is Back
 / Disconnect. In the lobby, **Y** opens the keyboard: the message shows next to your name on every
-console (a new message replaces it). If a console sleeps or leaves, the others drop it after about 10 seconds.
+console (a new message replaces it). While a game is open the console does not go to sleep when you
+close it (that would end the wireless link). If a console is switched off, its wireless is switched off or
+it goes out of range, the others carry on without it: at once when the system reports it, else after
+about 10 seconds; if it was the host, the game says "you are the new server" and the race goes on.
 
 (Play Link is part of the 3DS build by default. A build folder made before it was can still have it
 off: `rm -rf build/3ds` and run the script again.)

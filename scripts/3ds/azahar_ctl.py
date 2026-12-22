@@ -10,6 +10,7 @@ keyboard / mouse injection (works on Wayland, needs no focus, touches no other w
   azahar_ctl.py new <known ids...>           waits for an Azahar instance not in the list, prints its id
   azahar_ctl.py join <id> <nick> <ip> <port> Direct Connect to a room, waits until connected
   azahar_ctl.py menu <id> <item>             presses a menu item ("Pause", "Leave Room", "Capture Screenshot")
+  azahar_ctl.py confirm <id>                 presses OK / Yes in the message box an action opened
   azahar_ctl.py room <id>                    the status bar's room text
 
 The id is the process id the accessibility bus reports (the instance's D-Bus proxy under flatpak):
@@ -69,7 +70,10 @@ def text(x):
 
 
 def press(x):
-    x.queryAction().doAction(0)
+    try:
+        x.queryAction().doAction(0)
+    except Exception as e:   # a modal dialog opened by the action keeps the reply back
+        print(f"azahar_ctl: no reply ({e.__class__.__name__}): a dialog is probably open", file=sys.stderr)
 
 
 def room_text(a):
@@ -143,6 +147,18 @@ def main():
         if not item:
             sys.exit(f"azahar_ctl: no menu item {name!r}")
         press(item)
+    elif cmd == "confirm":
+        # presses OK / Yes in the message box an action opened (Leave Room asks "You are about to close
+        # the room"); message boxes are "alert"s, the room window is a "dialog" with its own Leave Room
+        for w in app(int(args[0])):
+            if w.getRoleName() == "alert":
+                for name in ("OK", "Yes", "&OK", "&Yes"):
+                    b = find(w, "push button", name) or find(w, "button", name)
+                    if b:
+                        print(f"{w.name!r}: {name}")
+                        press(b)
+                        return
+        sys.exit("azahar_ctl: no message box to confirm")
     elif cmd == "room":
         print(room_text(app(int(args[0]))))
     else:

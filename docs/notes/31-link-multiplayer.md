@@ -3,7 +3,8 @@
 Owner request (low priority): local wireless multiplayer on the 3DS, starting from the game's own
 multiplayer mode (Play Link). Status: works on desktop over UDP (two instances on one PC raced each
 other), with the mouse or only a controller / the keyboard. The 3DS build has a local-wireless (UDS)
-transport and controller navigation; hosting works in Azahar, joining needs two consoles (untested).
+transport and controller navigation; two Azahar instances in a local room host, join and race each other
+(`scripts/3ds/link_test.sh`, 2026-12-22); still untested on two consoles.
 CMake `MOTORACER_LINK`: on by default for the 3DS, off elsewhere (`-DMOTORACER_LINK=ON`).
 
 ## How the game does multiplayer (game.EXE, DirectPlay 2)
@@ -214,11 +215,96 @@ session menu".
   goes to Join, A on B joins (`joined "DSI" ... as node 2`), A on B validates, A on the host starts:
   both run the race (`race setup 1`, 1801 logic steps on B).
 
+## Local wireless: two emulators, a mock, and a review against libctru (2026-12-22)
+### Two Azahar instances in one room (`scripts/3ds/link_test.sh`)
+- Azahar emulates UDS only between instances in a multiplayer room. The script starts a private room
+  (`azahar-room` from the flatpak, 127.0.0.1:24873, stdin held open: it quits on "Q") and two instances,
+  "host" and "join", each with its own folders under `~/.cache/motoracer-linktest/<who>`:
+  - `flatpak run --env=XDG_CONFIG_HOME=…` does not work: flatpak sets the XDG variables itself (that
+    first try ran with the player's config). What works: `--filesystem=<dir> --command=sh … -c "export
+    XDG_CONFIG_HOME=… XDG_DATA_HOME=… XDG_CACHE_HOME=… XDG_STATE_HOME=…; exec azahar -w <3dsx>"`.
+  - qt-config.ini: a copy of the player's (no first-start questions) with `Multiplayer\nickname` /
+    `ip` / `port` in [UI]; the SD card: a reflinked copy of the staged game (saves included), the
+    dspfirm, the 3dsx and an env.txt with the instance's `MOTORACER_FAKE_HID` script.
+- Joining the room is GUI-only (no command-line option, no join-at-start setting), and there is no
+  xdotool / ydotool (Wayland). `scripts/3ds/azahar_ctl.py` drives the instance through the accessibility
+  bus instead: Qt exports its widgets over AT-SPI with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, so it presses
+  Multiplayer > Direct Connect to Room, fills address / port / nickname and presses Connect, with no key
+  or mouse injection and no focus needed. Each step runs in a fresh process: a running pyatspi client
+  keeps its first view of the application list and of each window's children. Instances are told apart
+  by the a11y id that appeared after each start (the flatpak D-Bus proxy's pid). Both are in the room
+  about 11 s after the first start.
+- Screenshots: `SHOTS="sec …"` becomes `MOTORACER_3DS_SHOT` (exact top / bottom dumps, converted to
+  PNG); spectacle only catches the focused window, and Azahar's own Capture Screenshot saved nothing.
+- `EVENTS="sec:who:action"`: `leave` (Leave Room: the console's wireless switched off), `pause` /
+  `resume` (the console stops), `kill` (switched off). The shared emulator lock is held throughout.
+- Menu path found on the way (Azahar timings in the script header): the connection page opens in mouse
+  mode with nothing selected, so A alone does nothing there: a D-pad press first selects "Local
+  wireless" (a player would press the D-pad anyway; the other agent's change goes straight to the
+  session page).
+- Result (build 934058a): host "DSI" and client "DSIB". Session page: the client lists the host's game
+  and its rider within the first scan; Join: `net: joined "DSI" at 58:bd:a3:86:69:a8 as node 2`, host
+  `net: node 2 joined`; both lobbies list both riders; Validate lights the client's rider; Start
+  appears on the host and starts a 2-player Speed Bay race on both (each draws the other bike with its
+  name tag, the client ahead after holding the throttle 5 s earlier). No timeouts, no resends logged.
+- One console gone mid-race (the race about 30 s in, both holding the throttle):
+  - host killed (switched off): the client logs `net: lost the host (timed out)` 10 s later; the game
+    shows "YOU ARE THE NEW SERVER / PLAYER DSI HAS LEFT GAME" and the race goes on alone (POS 1/1).
+  - client's wireless off (Leave Room on it): host `net: node 2 left (timed out)`, client `net: lost the
+    host (timed out)`; both race on alone.
+  - client paused 20 s (a console that stops; the closest Azahar has to sleep): the host drops it after
+    10 s; on resume the client reports the host lost at once; both race on, nothing hangs.
+  - In all three the 10 s keep-alive did it: Azahar's NWM keeps reporting the connection (status 6 / 9,
+    same bitmask) when a room member vanishes or leaves the room, so the new status checks are not
+    exercised in Azahar; the mock below covers them, and on a console they should end it within 0.25 s.
+
+### Mock UDS loopback (`scripts/3ds/uds_mock/run.sh`, desktop, seconds)
+- `link_uds.cpp` and `session.cpp` compiled unchanged for the desktop against `fake/3ds.h` (libctru's
+  UDS structs and constants) and `mock_uds.cpp`: beacons, connect with passphrase, node ids 2.., data
+  frames with channel and source node, `udsGetConnectionStatus` (host 6 + bitmask of clients heard in
+  the last second; client 9, else 3 for good), SIGUSR1 = the wireless switch off. Two processes
+  (`link_loopback host|join`) send a 60-byte state every 33 ms and a numbered reliable message every
+  200 ms and check order.
+- Every scenario passes: clean leave (host: `node 2 left (left)` + DESTROYPLAYER at once); client
+  killed (host: `node 2 left (disconnected)` 1.5 s later); client wireless off (client: `lost the host
+  (disconnected)` + DESTROYPLAYER + DPSYS_HOST within 0.25 s, host drops it 1.5 s later); host wireless
+  off and host killed (client: lost the host about 1 s later). Reliable messages: all, in order.
+
+### Review against libctru's uds.h, and what changed
+- Fixed: the client never looked at its connection, so a host that left without LEAVE (switched off,
+  out of range, its wireless switched off) and the client's own wireless switch were only noticed by the
+  10 s keep-alive timeout. Both sides now poll `udsGetConnectionStatus` every 250 ms (status 6 host /
+  9 client; 3 = not connected): a client returns HOST_NODE from `lost_node()` and the session reports
+  the host lost at once; a host whose network ends (its wireless switched off) drops every client once
+  (`net: local wireless network gone (status …)`). The mock found a log line repeated every 250 ms after
+  that: now once.
+- Fixed: sleep. NWM ends the network when the console sleeps. Sleep is now not allowed while a network
+  is up (`aptSetSleepAllowed(false)` at create / connect, back on at close), as DS / 3DS games do in local
+  play: closing the lid keeps the session. If the system sleeps anyway (battery), the status poll ends
+  the session on wake-up.
+- HOME Menu: the network stays up while the application is suspended; the worker thread keeps acks and
+  pings going. The game thread is stopped, so its inbox grows: it is now capped (4096 messages, the
+  oldest non-system ones dropped, logged once). Not testable in Azahar (no HOME Menu for a 3dsx without
+  system files); `pause` / `resume` is the closest (everything stops, see above).
+- Exit (also HOME > Close): the exit handler now leaves the session (LEAVE to the peers) before
+  `udsExit`, so the others hear it at once.
+- Scans: `udsScanBeacons` returns at once in Azahar; the scan loop called it back to back for its 700 ms.
+  It now waits up to 100 ms between scans. Scan errors are logged (4 times).
+- Connect: the 5 tries now wait 100 ms between them.
+- Checked and kept: data channel 1 (non-zero), `UDS_DEFAULT_RECVBUFSIZE` 0x2E30 in a 0x3000 shared block,
+  datagrams ≤ 1400 < `UDS_DATAFRAME_MAXSIZE` (0x5C6; the game's largest message 0x400 + 16 bytes of
+  headers), advert ≤ 190 < 0xC8, `connected=false` for scans outside a network, the bind with
+  `UDS_BROADCAST_NETWORKNODEID` (receives from every node), node ids (bitmask bit n = node n+1),
+  `udsDestroyNetwork` / `udsDisconnectNetwork` before `udsUnbind`, and `UDS_CHECK_SENDTO_FATALERROR`
+  (0xC86113F0 is not fatal: the frame is just not sent).
+- Wireless off before Play Link: a failing `udsInit`, `udsCreateNetwork` or `udsScanBeacons` is logged;
+  the session page then stays empty and New game fails (Open returns an error to the game). What the
+  game shows for that, and which of the calls fails on a console, is untested.
+
 ## What remains
-1. **UDS on hardware / two emulators.** Unverified: joining over UDS, UDS timing, how long a
-   udsScanBeacons call blocks, and behaviour on sleep / HOME (UDS drops the network on sleep; the
-   session layer then times out and the game gets DESTROYPLAYER / DPSYS_HOST). The swkbd applet over a
-   running UDS session (the session keeps its worker thread; 10 s timeout) is also untested.
+1. **Two consoles.** What only hardware shows: UDS timing (how long a real `udsScanBeacons` blocks, so
+   how fast the Games list fills), range, the wireless switch / sleep / HOME behaviour above, and the
+   swkbd applet over a running session (the worker keeps the session; the game thread waits).
 2. Windows desktop backend (winsock); macOS uses the POSIX file (untested).
 
 ## Risks / budget
@@ -232,10 +318,4 @@ session menu".
 - Each console renders only its own race (no split screen), so the 60 fps work applies unchanged.
 - Latency: UDS round trips are a few ms to tens of ms. The game was built for LAN / modem latencies
   and only draws remote bikes from their last state, so this should be fine.
-- Azahar testing: Azahar emulates local wireless (NWM_UDS) only through a multiplayer room.
-  - Two instances must join one room (`azahar-room` dedicated server on localhost, in the flatpak:
-    `flatpak run --command=azahar-room org.azahar_emu.Azahar --room-name … --port …`).
-  - Each needs a different nickname, so a separate config directory (e.g. `--env=XDG_CONFIG_HOME=…`).
-  - Joining a room is GUI-only (Multiplayer → Direct Connect); the Qt client has no command-line option.
-  - Two emulators at once also conflicts with the shared one-emulator lock in `scripts/3ds/emu_run.sh`.
-  - So a two-console Azahar test is a manual session. Hardware (two consoles) is the realistic test.
+- Azahar testing: see "Two Azahar instances in one room" above (`scripts/3ds/link_test.sh`).

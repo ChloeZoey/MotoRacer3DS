@@ -105,7 +105,9 @@ declare -A ID=([host]=$HOST_ID [join]=$JOIN_ID)
   case $what in
     *:pause) $CTL menu "${ID[${what%%:*}]}" "Pause" ; echo "$at: ${what%%:*} paused" ;;
     *:resume) $CTL menu "${ID[${what%%:*}]}" "Continue" 2>/dev/null || $CTL menu "${ID[${what%%:*}]}" "Resume"; echo "$at: ${what%%:*} resumed" ;;
-    *:leave) $CTL menu "${ID[${what%%:*}]}" "Leave Room" ; echo "$at: ${what%%:*} left the room" ;;
+    *:leave) id=${ID[${what%%:*}]}; timeout 60 $CTL menu "$id" "Leave Room" 2>/dev/null & sleep 2
+             for i in 1 2 3 4 5; do $CTL confirm "$id" 2>/dev/null && break; sleep 1; done
+             echo "$at: ${what%%:*} left the room ($($CTL room "$id"))" ;;
     *:kill) pkill -KILL -f "^azahar -w $W/${what%%:*}/"; echo "$at: ${what%%:*} killed" ;;
     end) break ;;
   esac
