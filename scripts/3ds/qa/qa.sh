@@ -81,7 +81,7 @@ s_menus() {
     h="$h 1000"; for i in $(seq 14); do h="$h DOWN 300"; done
     h="$h 600 RIGHT 600 A 4000"; for i in $(seq 10); do h="$h DOWN 500"; done   # Recomp page
     h="$h 1500 START 2000 LEFT 600 A"                  # Start closes Recomp (cursor on it), LEFT = Accept -> main menu
-    h="$h 6000 START"                                  # Start (Escape) on the main menu = Exit: the game ends
+    h="$h 6000 START 3000 DOWN 600 DOWN 600 RIGHT 600 A"  # Start is ignored on the main menu; D-pad to Exit (item 3), A: the game ends
     QA_UNTIL="guest exited" run menus 240 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_FAKE_HID=$h" \
         "MOTORACER_3DS_SHOT=$(seq -s' ' 20000 1000 240000)"
     local l; l=$(L menus); hangcheck menus
@@ -95,7 +95,7 @@ s_menus() {
     $CK navskip O3 "$l" 11 1,5,9,10
     $CK navskip O1 "$l" 11 1,5,9,10,11          # 11 = WAVE OUTPUT (owner: hide it)
     $CK log C3 "$l" --want 'menu: page 12'
-    $CK log X1 "$l" --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
+    $CK log X1 "$l" --want 'B / Start ignored on the main menu' --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
     $CK note N4 MANUAL "letter shimmer / shake: name page shots in $OUT/menus.shots (QA visual review; console look)"
     $CK note O2 MANUAL "Recomp page rows: shots in $OUT/menus.shots (QA visual review)"
     $CK note O4 MANUAL "CONTROLLER reads 3DS: Options shots (QA visual review)"
@@ -222,10 +222,13 @@ s_o3ds() {
     $CK fps X7 "$(L o3ds)" 30   # old 3DS in Azahar: about 40-48 fps in race (information; the console is the reference)
 }
 
-track_keys() {   # track_keys <n>: n RIGHT presses from Speed Bay, then Continue
+track_keys() {   # track_keys <n>: from Speed Bay, n x next track, then Continue. On the track page an arrow
+    # from no cursor picks Back (0), RIGHT then moves to the right arrow (3); SPACE activates the cursor's
+    # item (ENTER is Continue's shortcut, whatever the cursor)
     local k="" i
-    for ((i = 0; i < $1; i++)); do k="$k +RIGHT 20 -RIGHT 2500"; done
-    echo "$k 1500 $CONTINUE"
+    [ "$1" -gt 0 ] && k="DOWN 700 RIGHT 700"
+    for ((i = 0; i < $1; i++)); do k="$k SPACE 2500"; done
+    echo "$k 1500 ENTER"
 }
 s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y rear view, pause open / close
     local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900" until=shot_1000900_bot.raw

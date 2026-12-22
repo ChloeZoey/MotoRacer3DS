@@ -114,7 +114,7 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 ## Exit, stability, stereo, performance
 | ID | Check | How | Expected |
 |---|---|---|---|
-| X1 | Exit from the main menu: no crash, clean log | auto:exit | `guest exited with code 0`, emulator back to its list, no FATAL / exception |
+| X1 | Exit from the main menu (D-pad to Exit, A; START there is ignored on purpose): no crash, clean log | auto:menus | `guest exited with code 0`, emulator back to its list, no FATAL / exception |
 | X2 | Exit after visiting Play Link | auto:exit_link | as X1 |
 | X3 | No undefined pixels with GARBAGE=1 in races (stereo too) | auto:garbage | no magenta outside the documented single seam pixels (< 0.05% of a shot) |
 | X4 | Stereo off: eyes not separated; stereo on (`MOTORACER_3D_FORCE=1`) separated | auto:race / auto:garbage | mono topl==topr or unused; stereo topl != topr |
