@@ -94,7 +94,12 @@ public:
             udsNetworkScanInfo *networks = nullptr;
             size_t total = 0;
             memset(buf, 0, bufsize);
+            const uint64_t t0 = SDL_GetTicks();
+            if (!first_scan_) first_scan_ = t0;
             const Result r = udsScanBeacons(buf, bufsize, &networks, &total, WLANCOMMID, 0, nullptr, false);
+            // how long a scan blocks (first ones only) and when each host is first seen: the Games list's delay
+            if (++scan_calls_ <= 3)
+                rt::log_queued("net: udsScanBeacons took %lu ms (%zu found)\n", static_cast<unsigned long>(SDL_GetTicks() - t0), total);
             if (R_SUCCEEDED(r)) {
                 for (size_t i = 0; i < total; i++) {
                     const udsNetworkStruct &n = networks[i].network;
@@ -107,7 +112,13 @@ public:
                     u8 appdata[0xC8];
                     size_t actual = 0;
                     if (R_FAILED(udsGetNetworkStructApplicationData(&n, appdata, sizeof appdata, &actual)) || !actual) continue;
-                    if (idx == scanned_.size()) scanned_.push_back(n);
+                    if (idx == scanned_.size()) {
+                        scanned_.push_back(n);
+                        rt::log_queued("net: first beacon from %02x:%02x:%02x:%02x:%02x:%02x (scan call %lu, %lu ms since the first)\n",
+                                       n.host_macaddress[0], n.host_macaddress[1], n.host_macaddress[2], n.host_macaddress[3],
+                                       n.host_macaddress[4], n.host_macaddress[5], static_cast<unsigned long>(scan_calls_),
+                                       static_cast<unsigned long>(t0 - first_scan_));
+                    }
                     else scanned_[idx] = n;   // the latest beacon (players, channel)
                     Found f;
                     char where[32];
@@ -222,7 +233,8 @@ private:
     bool hosting_ = false, joined_ = false, down_ = false;
     std::vector<udsNetworkStruct> scanned_;
     u16 bitmask_ = 1, lost_ = 0;
-    uint64_t last_status_ = 0;
+    uint64_t last_status_ = 0, first_scan_ = 0;
+    unsigned long scan_calls_ = 0;
     u8 buf_[UDS_DATAFRAME_MAXSIZE];
 };
 
