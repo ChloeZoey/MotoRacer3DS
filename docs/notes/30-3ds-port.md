@@ -74,7 +74,9 @@ nothing of the game is in the repository or a release.
   detailed `CORPS.3DF` is in bind pose and needs `CORPS.SKL`/`.PIV`/`.ROT`, not decoded). Logo:
   `PAGES.BKF` `TITLEMR\{ELLIPSE,MOTO,RACER}.3DF` quads on `TITLEMR\BNK00_00.RAW`; that MOTO is the
   intro's motion-blurred one, the sharp one is taken from `TITLEGP\` (same lettering; its RACER has
-  "GP" under it, so RACER stays TITLEMR's). The flat 256x128 picture (`home_assets.py banner`,
+  "GP" under it). TITLEMR's RACER is motion-blurred too; since v4 (2026-12-22) both banners take
+  TITLEGP's RACER letters (rows 207-248; from row 240 on, columns 99+ are the "GP" badge and its dither
+  streak and are cleared, the R's tail stays) on TITLEMR's RACER quad (`banner_scene.logo_layers`). The flat 256x128 picture (`home_assets.py banner`,
   `N3DS_BANNER_ART=bike|bike=<name>|plain`) is drawn by a small software renderer (z-buffer, nearest
   texels, 3x supersampled) and ordered-dithered to 4 bits per channel (bannertool stores RGBA4444).
   Any read error gives the old icon banner.
@@ -84,12 +86,12 @@ nothing of the game is in the repository or a release.
   (MIT Python glTF -> CGFX for banners; SPICA's Gfx writer never writes index buffers, EveryFileExplorer
   is WinForms with one texture and no alpha), pinned commit and SHA-256 in `get_cia_tools.sh` (only
   fetched with `N3DS_BANNER=3d`). Its converter is fed an in-memory glTF object model (no gltflib).
-  Scene: model `COMMON`; bone `name` = logo (placement baked into the vertices, Y-axis billboard,
+  Scene (first layout; the current one is v4 below): model `COMMON`; bone `name` = logo (placement baked into the vertices, Y-axis billboard,
   z = +2.5 so it stands out with the slider up); bone `world` = the bike (17 units long, centre
   (0, -3.9, -1)) with a looping CANM `COMMON` that turns it once in 12 s (all nine transform curves,
   rot_y linear 0..-2pi). Following the hardware-tested ClouDS Music banner and the GBAtemp 3D-banner
   guide: rigid meshes only (soft skinning froze the HOME Menu while Azahar drew it), `mesh_node_name`
-  set, matte materials (no specular), RGBA4 textures <= 256 (RGBA8 does not work there), CGFX <= 512 KiB
+  set, matte materials (no specular), textures <= 256 and not RGBA8 (broken there; v1-v3 RGBA4), CGFX <= 512 KiB
   (checked), alpha test for the colour key. bannertool packs it (`makebanner -ci`).
   **Hardware result 2026-12-22: the first layout FROZE THE WHOLE New 3DS** when the title was
   highlighted (forced power-off). That CGFX (336 KB) was compared with `scripts/3ds/cgfx_dump.py`
@@ -109,6 +111,42 @@ nothing of the game is in the repository or a release.
   new 3D layout has not been handed out for a console test: 3D stays opt-in with loud warnings in
   cia.sh and the guide. Recovery: hold POWER, boot into GodMode9 / FBI (Luma: START at boot),
   uninstall `000400000F7D4C00`.
+  **Hardware, later 2026-12-22: that layout (v2) and v3 load on the owner's New 3DS.** v2's logo was cut
+  off at the top; v3 moved it down. Owner on v3: RACER very blurry, the bike cut off at the bottom, the
+  lighting off. The HOME Menu screenshot of v2 (`HNI_0019.JPG`, 432x528: top screen unscaled at
+  (16, 16)-(416, 256), bottom screen at (56, 272)) calibrated the view: the logo (19 units at z 2.5)
+  measured ~204 px against 201 predicted and sat where predicted, the turning bike too, so the camera
+  above is right. But the banner is only drawn on rows 29-234 (straight horizontal cuts through the
+  logo and the bike's front wheel; the theme shows above and below), the status bar is above row 18,
+  and the Y / camera and L+R hints cover x < 80 and x >= 320 from row 217.
+  v4 (`cgfx_banner.py` constants and `layout` / `fit_bike`): the logo is one quad with its own 256x128
+  texture: the whole logo composited (premultiplied, 4x, Lanczos down; alpha thresholded: the colour
+  key) at the width it has on the screen (`LOGO_PX` 172 x 83), corners on pixel corners at rows 33-115,
+  one texel per pixel, sampler set to nearest; the old 128x128 atlas halved RACER's 256 texels to 128
+  for ~160 px. The bike: 15.5 units long (shorter in 0.25 steps if it does not fit: `bike=ktm` 13.25, `ktmpkt` 10.5,
+  `speedpkt` 12.5), z -2, its height found by a search so that its lowest point
+  over the whole turn (sampled every 3 degrees, all vertices) is on row 230; checked to stay below the
+  logo (3 px), inside the width and clear of the hint corners, else no 3D banner. End-on it reaches
+  rows 121-230, side-on 121-217. Textures RGBA5551 (`TEX_FORMAT`; 5 bits a colour, the 1-bit colour
+  key), ordered-dithered, colour bled into keyed texels; pycgfx itself writes RGBA5551 correctly (its
+  swizzler), but no banner of ours with it has been on a console yet; `TEX_FORMAT = 'RGBA4'` is the
+  proven fallback. Paint page 128x128 (256 showed little gain in the preview), wheel part 64x64:
+  104 KiB of textures, 185 KB of CGFX. Three materials / meshes (name, body, wheels; each its own
+  texture). Lighting: the HOME Menu's fragment lighting with the file's light, colour = texture x
+  min(1, emission + diffuse x max(0, N.L)). v1-v3 had emission and ambient 0 and pycgfx's light
+  (direction (0, 0, -1), from the camera): every face not facing the camera went dark, the ones facing
+  up (seat, tank, windscreen) black (the black band across the rider in the photo). The game itself
+  lights nothing per vertex in 3D (its own T&L, a shade table per polygon; the textures carry the
+  shading), so v4: bike emission 0.58 + diffuse 0.5 from direction (0.45, -0.55, -0.70) (from the upper
+  front left), the logo emission 1 (its texture as is; diffuse 1 too, which changes nothing then but
+  keeps it at 0.7 rather than black if emission were ignored). Normals: the game's polygons are
+  wound one way all over (every shared edge but two runs both ways), so they are smoothed (area-weighted,
+  50 degree crease); pycgfx's double-sided copy (reversed winding, negated normals) and back-face culling
+  give the visible side the outward normal either way. The photo showed faces turned to the camera lit,
+  so the culling and the light's sign agree. The preview (`Banner.preview`) renders that: stored
+  (dithered) textures, bilinear bike / nearest logo, lighting per vertex, culled back faces, the
+  covered rows greyed. Not known until a console shows it: whether the HOME Menu honours emission (the bike would be
+  darker) and the light direction as stored, and RGBA5551.
 - Banner sound: `home_assets.py sound` takes a sample out of `data/SFX.BKF` (250 RIFF WAVs: u32 count,
   44-byte entries of name[36] + offset + size; a file starting with `r` has its 0x24-byte header, its
   8-byte data chunk header and its PCM each scrambled, byte i lowered by `((0xF8 - i) << 2) & 0xFF`;

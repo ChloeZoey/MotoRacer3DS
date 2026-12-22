@@ -17,8 +17,9 @@
 #                                   banner when it cannot be made.
 #                                   !!! DANGER: the first 3d banner FROZE THE WHOLE CONSOLE on a New 3DS
 #                                   !!! the moment the title was highlighted (forced power-off). The
-#                                   !!! cause is unknown; the current layout has never been on a console.
-#                                   !!! Do not use it unless you accept another hard power-off.
+#                                   !!! cause is unknown; the reworked layout loads on the owner's New
+#                                   !!! 3DS (2026-12-22), but changes since then may not have been on a
+#                                   !!! console. Use it only if you accept another hard power-off.
 #   N3DS_BANNER_ART=bike|plain      the 2d picture: the title logo and a bike (default) or the game
 #                                   icon on a dark band; bike=<speed|ktm|ktmpkt|speedpkt> picks the bike
 #                                   (also for 3d)
@@ -30,7 +31,7 @@
 #   N3DS_BANNER_AT=<seconds>        with N3DS_BANNER_SOUND=cd: where in the track it starts (default 8)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -eq 3 ] || { sed -n '2,30p' "$0" >&2; exit 2; }
+[ $# -eq 3 ] || { sed -n '2,31p' "$0" >&2; exit 2; }
 build=$1 game=$2 cia=$3
 for t in makerom bannertool ffmpeg; do
     command -v $t >/dev/null 2>&1 || { echo "error: $t not found (scripts/3ds/get_cia_tools.sh)" >&2; exit 1; }
