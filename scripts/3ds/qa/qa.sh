@@ -228,12 +228,13 @@ track_keys() {   # track_keys <n>: n RIGHT presses from Speed Bay, then Continue
     echo "$k 1500 $CONTINUE"
 }
 s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y rear view, pause open / close
-    local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900"
+    local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900" until=shot_1000900_bot.raw
     if [ "$n" = 0 ]; then
         pad=("MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START 4000 SELECT 2000 SELECT 2000 SELECT 2000 SELECT" \
-             "MOTORACER_3DS_SHOT=86000 88500 $(seq -s' ' 91000 500 100000)")
+             "MOTORACER_3DS_SHOT=86000 88500 $(seq -s' ' 91000 500 100000) 112000")
+        until=shot_112000_bot.raw
     fi
-    QA_UNTIL_FILE=shot_1000900_bot.raw run "$tag" 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
+    QA_UNTIL_FILE=$until run "$tag" 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
         "MOTORACER_AUTOKEYS=$TO_TRACKS $(track_keys "$n") $START_BIKE 3000 +UP" \
         "MOTORACER_3DS_SHOT_RACE=$shots" "${pad[@]}"
     hangcheck "$tag"
