@@ -36,7 +36,7 @@ enum : uint8_t {
 constexpr uint8_t F_RELIABLE = 1, F_ACK = 2;
 
 constexpr uint32_t RESEND_MS = 150, PING_MS = 500, TIMEOUT_MS = 10000, JOIN_MS = 6000, CREATE_MS = 5000;
-constexpr size_t MAX_UNACKED = 256;
+constexpr size_t MAX_UNACKED = 256, MAX_INBOX = 4096;
 // EnumSessions: scans run on the worker thread; the game (which asks every frame on its session
 // page) gets the last results at once, the first time after a pause it waits for a fresh scan
 constexpr uint32_t SEEN_MS = 4000, RESCAN_MS = 1000, ENUM_IDLE_MS = 3000;
@@ -236,6 +236,14 @@ void deliver_data(uint32_t from, uint32_t to, const uint8_t *d, size_t n) {
         m.to = id;
         m.data.assign(d, d + n);
         st.inbox.push_back(std::move(m));
+    }
+    // the game not reading (the HOME Menu, a long load): keep the newest; the race state is sent 30
+    // times a second and the game's own protocol resends what it waits for
+    if (st.inbox.size() > MAX_INBOX) {
+        auto it = std::find_if(st.inbox.begin(), st.inbox.end(), [](const Message &q) { return !q.system; });
+        if (it != st.inbox.end()) st.inbox.erase(it);
+        static bool logged = false;
+        if (!logged) { logged = true; rt::log_queued("net: the game is not reading its messages: the oldest are dropped\n"); }
     }
 }
 
@@ -482,9 +490,16 @@ void pump() {
     uint16_t node;
     std::vector<uint8_t> pkt;
     for (int i = 0; i < 256 && l->poll(node, pkt); i++) receive(node, pkt);
-    if (st.role == Role::Host)
+    if (st.role == Role::Host) {
         while (uint16_t lost = l->lost_node())
             if (st.peers.count(lost)) host_drop_node(lost, "disconnected");
+    } else if (st.role == Role::Client && l->lost_node() == HOST_NODE) {
+        client_lost_host("disconnected");
+        return;
+    } else if (st.role == Role::Joining && l->lost_node() == HOST_NODE) {
+        st.refused = true;   // join_session gives up
+        return;
+    }
     const uint32_t t = now();
     std::vector<uint16_t> dead;
     for (auto &[n, p] : st.peers) {
@@ -739,7 +754,7 @@ bool join_session(const Guid &instance) {
         return false;
     }, JOIN_MS);
     if (!ok || !st.welcomed) {
-        rt::log("net: joining %s failed (%s)\n", st.found_links[i].where.c_str(), st.refused ? "refused: full" : "no answer");
+        rt::log("net: joining %s failed (%s)\n", st.found_links[i].where.c_str(), st.refused ? "refused (full) or disconnected" : "no answer");
         st.link->close();
         reset_session();
         return false;

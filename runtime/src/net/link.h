@@ -42,7 +42,8 @@ public:
     virtual bool send(uint16_t node, const void *data, size_t size) = 0;
     // Next received datagram (non-blocking): false if none. `node`: the sender.
     virtual bool poll(uint16_t &node, std::vector<uint8_t> &data) = 0;
-    // Host: a node the backend knows has left (UDS connection status); 0 if none.
+    // A node the backend knows has left (UDS connection status); 0 if none. On a client: HOST_NODE when
+    // its connection to the host is gone.
     virtual uint16_t lost_node() { return 0; }
 };
 
