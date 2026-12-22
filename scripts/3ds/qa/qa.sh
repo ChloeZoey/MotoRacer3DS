@@ -55,19 +55,27 @@ s_build() {
     if [ -f "$X" ]; then $CK note P1 PASS "$(ls -la "$X" | awk '{print $5, $9}')"; else $CK note P1 FAIL "no $X (see $OUT/build.txt)"; fi
 }
 
-s_cia() {
-    local tools=$HERE/build/cia-tools
+s_cia() {   # s_cia [3d]: the default (2d picture) banner, or N3DS_BANNER=3d (the turning bike scene)
+    local v=${1:-} tools=$HERE/build/cia-tools name=MotoRacer${1:+_$1}
     if [ "${QA_CHECK_ONLY:-}" != 1 ]; then
-    [ -x "$tools/makerom" ] || "$HERE/scripts/3ds/get_cia_tools.sh" "$tools" >/dev/null
-    rm -f "$OUT/MotoRacer.cia"
-    podman run --rm -v "$HERE":/src:z -w /src -v "${GAME_DIR:-$HOME/.local/share/MotoRacerRecomp/game}":/game:ro,z \
-        -v "$tools":/opt/ciatools:ro,z -v "$OUT":/out:z \
-        -e PATH=/opt/ciatools:/opt/devkitpro/devkitARM/bin:/opt/devkitpro/tools/bin:/usr/local/bin:/usr/bin:/bin \
-        motoracer3ds-build scripts/3ds/cia.sh "$(realpath --relative-to="$HERE" "$(dirname "$X")")" /game /out/MotoRacer.cia \
-        > "$OUT/cia.txt" 2>&1
+    if [ ! -x "$tools/makerom" ] || { [ "$v" = 3d ] && [ ! -f "$tools/pycgfx/main.py" ]; }; then
+        N3DS_BANNER=$v "$HERE/scripts/3ds/get_cia_tools.sh" "$tools" >/dev/null
     fi
-    $CK cia P2 "$OUT/MotoRacer.cia"
-    $CK note P3 MANUAL "banner model / logo / sound on the HOME Menu: console only ($(grep -m1 'banner' "$OUT/cia.txt"))"
+    rm -f "$OUT/$name.cia"
+    podman run --rm -v "$HERE":/src:z -w /src -v "${GAME_DIR:-$HOME/.local/share/MotoRacerRecomp/game}":/game:ro,z \
+        -v "$tools":/opt/ciatools:ro,z -v "$OUT":/out:z ${v:+-e N3DS_BANNER=$v} \
+        -e PATH=/opt/ciatools:/opt/devkitpro/devkitARM/bin:/opt/devkitpro/tools/bin:/usr/local/bin:/usr/bin:/bin \
+        motoracer3ds-build scripts/3ds/cia.sh "$(realpath --relative-to="$HERE" "$(dirname "$X")")" /game /out/$name.cia \
+        > "$OUT/$name.txt" 2>&1
+    fi
+    $CK cia P2 "$OUT/$name.cia"
+    if [ "$v" = 3d ]; then
+        $CK note P2 "$(grep -q 'no 3D banner' "$OUT/$name.txt" && echo FAIL || echo PASS)" \
+            "3d banner made: $(grep -m1 -E 'no 3D banner|^3D banner:' "$OUT/$name.txt")"
+        $CK note P3 MANUAL "3D banner (N3DS_BANNER=3d, $OUT/$name.cia): bike turning under the logo, no freeze when highlighted (console only; cia.sh warns of an earlier console freeze)"
+    else
+        $CK note P3 MANUAL "banner model / logo / sound on the HOME Menu: console only ($(grep -m1 'banner' "$OUT/$name.txt"))"
+    fi
 }
 
 # boot, name screen by pad, Options (rows, hidden items), controls page, Recomp page, exit from the main menu
@@ -280,9 +288,10 @@ s_report() {
 
 for s in "$@"; do
     case $s in
-    all) for t in build cia menus name_kbd practice link link_uds timeout race stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
+    all) for t in build cia cia3d menus name_kbd practice link link_uds timeout race stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
     tracks) for n in 0 1 2 3 4 5 6 7 8 9; do s_track "$n"; done ;;
     track_*) s_track "${s#track_}" ;;
+    cia3d) s_cia 3d ;;
     report) s_report ;;
     *) "s_$s" ;;
     esac
