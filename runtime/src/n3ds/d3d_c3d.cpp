@@ -1387,12 +1387,14 @@ void download_target() {
     // read stale lines after it (hardware; the emulator has no caches)
     GSPGPU_FlushDataCache(readback, g::TOP_W * g::TOP_H * 2);
     C3D_FrameBuf &fb = g::target(g::TOP_LEFT)->frameBuf;
+    g::transfer_begin();
     C3D_SyncDisplayTransfer(static_cast<u32 *>(fb.colorBuf), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
                             reinterpret_cast<u32 *>(readback), GX_BUFFER_DIM(g::TOP_H, g::TOP_W),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(g::targets_rgba8() ? GX_TRANSFER_FMT_RGBA8 : GX_TRANSFER_FMT_RGB565) |
                                 GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    g::transfer_wait();   // (its own PPF wait returns at once: the event is sticky)
     GSPGPU_InvalidateDataCache(readback, g::TOP_W * g::TOP_H * 2);
     // everything submitted so far is done: arena and retired textures are free
     g::all_done();

@@ -34,6 +34,12 @@ uint32_t issued();
 uint32_t done();
 void wait_done(uint32_t ticket);    // blocks until done() >= ticket (never for a ticket not issued yet)
 void all_done();                    // after a synchronous transfer: everything issued is finished
+// Around C3D_SyncDisplayTransfer outside a frame (read-backs): citro3d waits for the transfer with
+// gspWaitForEvent(PPF, false), but libctru's PPF event is sticky (every frame's screen transfers set it),
+// so that wait returns at once. transfer_begin() before it: the previous frame's queue and citro3d's
+// callback are done; transfer_wait() after it: the transfer has run and the callback with it.
+void transfer_begin();
+void transfer_wait();
 
 // Render thread (New 3DS: core 2): the game thread records a frame and posts its replay; the replay's
 // citro3d work (frame begin / vsync wait, commands, frame end) runs there while the game goes on with

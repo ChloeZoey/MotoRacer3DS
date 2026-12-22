@@ -482,6 +482,18 @@ uint32_t done() { return done_v.load(std::memory_order_acquire); }
 
 void all_done() { done_v.store(issued_v, std::memory_order_release); }
 
+void transfer_begin() {
+    STAGE("transfer: waiting for the queue");
+    queue_wait_idle();
+    cb_last.store(0, std::memory_order_release);   // (C3D_SyncDisplayTransfer clears the finished queue)
+}
+
+void transfer_wait() {
+    STAGE("transfer: waiting for it to run");
+    queue_wait_idle();
+    STAGE(in_render_thread ? "transfer: done" : "game code (after a transfer)");
+}
+
 void wait_done(uint32_t t) {
     if (t > issued_v || done() >= t) return;
     const uint64_t t0 = now_us();
