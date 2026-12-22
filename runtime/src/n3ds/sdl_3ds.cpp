@@ -701,12 +701,17 @@ bool SDL_BindAudioStream(SDL_AudioDeviceID, SDL_AudioStream *s) {
     // render thread on core 2 (0x18, the highest an application thread may take: its ~4 ms of replay
     // per frame must not wait behind a CD block's decoding; the queued audio covers 140-240 ms). The
     // game's sounds (0x19) above the CD music (0x1a): threads of one priority never preempt each other,
-    // and a CD block (Ogg decoding, SD reads) can take 10-90 ms. 32 KB of stack.
-    const int prio = is_cd_rate(s->src) ? 0x1a : 0x19;
+    // and a CD block (Ogg decoding, SD reads) can take 10-90 ms. On the application core (old 3DS: core
+    // 0, shared with the game) both two lower, 0x1b / 0x1c: below libctru's GSP event thread there
+    // (0x1a), which hands the GX queue's next entries to the GPU and signals the vblanks (an Ogg block's
+    // decoding must not hold those up); still above the game thread. 32 KB of stack.
+    const bool cd = is_cd_rate(s->src);
+    auto prio_on = [cd](int core) { return (core == -2 ? 0x1b : 0x19) + (cd ? 1 : 0); };
     s->core = is_new3ds ? 2 : syscore_ok ? 1 : -2;
     s->running = true;
-    s->thread = threadCreate(stream_thread, s, 32 * 1024, prio, s->core, false);
-    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, prio, s->core = -2, false);
+    s->thread = threadCreate(stream_thread, s, 32 * 1024, prio_on(s->core), s->core, false);
+    if (!s->thread && s->core != -2) s->thread = threadCreate(stream_thread, s, 32 * 1024, prio_on(-2), s->core = -2, false);
+    const int prio = prio_on(s->core);
     if (!s->thread) {
         s->running = false;
         return SDL_SetError("audio: cannot create the stream's thread");
