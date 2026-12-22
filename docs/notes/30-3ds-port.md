@@ -532,6 +532,43 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
 - TEV: one stage per TEXTUREMAPBLEND (MODULATE / MODULATEALPHA / DECAL / DECALALPHA / ADD / COPY);
   SRC = DST = INVSRCALPHA (the game's 50% mix) becomes SRCALPHA / INVSRCALPHA with alpha 0.5 (TEV
   constant), as on the desktop. Colour key = alpha test GREATER 0.
+- Bike shadows: white / black squares on the dirt and snow tracks (owner, New 3DS, 2026-12-22: "Snow and
+  mud tracks currently render as black or white squares"). Reproduced in Azahar on Snow Ride at the start
+  (exact shots, race frames 300-500: a white rectangle under the dirt bike's rear wheel). Draw dump: the
+  shadow (effects page 256x256 RGBA4, uv 0.06..0.22 x 0.01..0.13, the game's 50% blend 6/6, depth write
+  on) is drawn before the ground strip under it (box 0..400 x 222..240, drawn ~10 draws later, both at sz
+  ~0.0065..0.0077): the ground failed the depth test where the shadow had written depth, and the shadow
+  stayed blended over whatever the colour buffer held — the previous frame since the depth-only race
+  clear (it feeds back to white on snow), black with a colour clear. Speed Bay draws the ground first
+  (no square). Not a texture problem: UVs are all inside 0..1, every texture fits VRAM (`3ds d3d: VRAM
+  full` is logged otherwise), and MOTORACER_3DS_TEX16 / TEX_VRAM played no part. Fix (`draw`): the 50%
+  blend's 3D draws (shadows, smoke) write no depth (`MOTORACER_3DS_SHADOW_ZWRITE=1`: as before); ground
+  drawn later then covers the shadow as ground drawn earlier is shaded by it. Azahar, same race frames
+  with and without: square gone, the shadows elsewhere unchanged. The dirt tracks (dirt bike, same
+  effects page and blend) are expected to be the same case; hardware to confirm all of them.
+- Speed Bay's trees, "blue lines in between" (owner, New 3DS, 2026-12-22; the "thin lines between distant
+  geometry" of earlier reports): NOT reproduced in Azahar. Exact shots over a lap (warp, every 15 race
+  frames) zoomed: fir / round trees, the palm atlas, the island's tree line (tex 0044, 4 strips side by
+  side, nearest-sampled, blended), the forest canopies — no blue seam in the emulator. What the texture
+  dumps show: the trees are RGBA4 atlases (alpha 0 / 15 only) drawn with SRCALPHA blending and bilinear
+  filtering; the palms' outer frond texels are opaque and blue-tinted in the art itself (anti-aliased
+  against a blue background), and the lamp posts in front of the hedge row have pale blue shafts (art,
+  the desktop shows the same). Changed (`finish_texels`): transparent texels next to visible ones now
+  take the average of their visible direct (else diagonal) neighbours; before, every transparent texel
+  took its row's nearest visible one, so the texel above / below a sprite's edge could take a colour from
+  far along the row (the fir's left edge took the white of an unused atlas area; under the palms the
+  blue-tinted frond edges), which bilinear filtering blends in along horizontal edges. Simulated on the
+  dumped atlases (bilinear, 6x): the white fringe at the fir's edge is gone; otherwise small.
+  `MOTORACER_3DS_EDGE_FILL=row` restores the old fill for a hardware A/B. Not explained: anything
+  hardware-only. Suspects for the owner's lines, in order: (1) cracks between the polygons of the tree
+  meshes / strips where the game computes a shared vertex twice (the PICA rasterises at 1/16 pixel; a
+  pair that straddles a 1/16 rounding step after the shader's snap leaves a one-pixel gap the sky shows
+  through — Azahar's hardware renderer rasterises in float); (2) the PICA's texture-coordinate precision
+  at the strips' shared u edges. Needs a hardware photo / `MOTORACER_3DS_SHOT_RACE` shot of the spot.
+- Dev aids: the command dump (`MOTORACER_3DS_DUMP`) shows each draw's texture size / PICA format / UV
+  range; `MOTORACER_3DS_TEX_DUMP=1` writes every converted texture (before tiling, after the edge fill) to
+  `sdmc:/3ds/MotoRacer/tex_NNNN.raw` ("W H TW TH FMT KEYED CKEY_LO CKEY_HI" then the texels; the log
+  maps texture pointers to files).
 - CPU drawing (menus, 640x480 16-bit): presents through `host::gpu::present16` (2x2-averaged to 320x240,
   centred, black side bars, ~55 fps in the emulator). CPU writes between GPU draws are uploaded as a
   textured quad (one of 4 ring textures); a CPU read after GPU drawing (`sync_to_cpu`) renders, copies the
