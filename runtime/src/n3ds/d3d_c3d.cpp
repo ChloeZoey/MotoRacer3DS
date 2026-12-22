@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -1160,6 +1161,21 @@ void render(bool present, bool race) {
         for (uint32_t n : shots)
             if (n == race_frames) g::request_shot(1000000 + n);
     }
+    // MOTORACER_3DS_SHOT_PAGE=<page> <first> <every> <count> (dev): screenshots of a menu page's presented
+    // frames (shot_<2000000 + i>_*): the <first>-th frame shown on that page, then every <every>-th
+    if (present && !race) {
+        static long sp[4] = {-1, 0, 1, 0};
+        static bool sp_read = false;
+        if (!sp_read) {
+            sp_read = true;
+            if (const char *e = getenv("MOTORACER_3DS_SHOT_PAGE")) sscanf(e, "%ld %ld %ld %ld", &sp[0], &sp[1], &sp[2], &sp[3]);
+        }
+        static long seen = 0, taken = 0;
+        if (sp[0] >= 0 && game::menu_page() == sp[0] && taken < sp[3]) {
+            if (seen >= sp[1] && (seen - sp[1]) % std::max(sp[2], 1L) == 0) g::request_shot(static_cast<uint32_t>(2000000 + taken++));
+            seen++;
+        }
+    }
     const float sl = g::slider();   // stereo everywhere: races, intro, menus
     const bool async = present && g::async();
     Frame *f = &sync_frame;
@@ -1419,10 +1435,14 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     c.screen = hud && screen;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
     if (c.screen && c.tex && !s.mag) snap_sprite_texels(c);
-    // menus (the last presented frame was not a race's): a draw spanning most of the picture is a page as
-    // a 3D mesh (the page transitions shatter the old page towards the viewer); its depth curve has the
-    // page at rest on the backdrop's depth, whatever the models of that page use (gfx3ds.cpp)
-    if (!hud && !last_present_race && ntri >= 8) {
+    // menus (the last presented frame was not a race's): a textured draw spanning most of the picture is a
+    // page as a 3D mesh (the page transitions shatter the old page, its picture as the texture, towards the
+    // viewer); its depth curve has the page at rest on the backdrop's depth, whatever the models of that
+    // page use (gfx3ds.cpp). Untextured: never a page. The ENTER YOUR NAME letters are one untextured draw
+    // of 0..598 x 102..456 at rest; as they turn its height crossed 3/4 of the picture (360) every ~15
+    // frames, and the letters jumped between their own depth (0-2 px) and the backdrop's (8 px) — the
+    // owner's letters "shaking" in 3D (Azahar exact shots: 11 of 40 frames at 8 px before, none after).
+    if (!hud && !last_present_race && ntri >= 8 && c.tex) {
         float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
         for (uint32_t t = 0; t < 3 * ntri; t++) {
             const TLVertex &v = vb[idx[t]];
