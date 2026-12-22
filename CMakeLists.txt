@@ -328,8 +328,9 @@ if(NINTENDO_3DS)
   target_include_directories(motoracer PRIVATE "$ENV{DEVKITPRO}/portlibs/3ds/include")
   target_link_directories(motoracer PRIVATE "$ENV{DEVKITPRO}/portlibs/3ds/lib")
   target_link_libraries(motoracer PRIVATE citro3d vorbisidec ogg ctru m)
-  # HOME Menu icon (48x48): made at build time from the player's own game icon (scripts/3ds/home_assets.py,
-  # needs Pillow in RECOMP_PYTHON), never committed. MOTORACER_3DS_ICON=<png> uses a given picture instead.
+  # HOME Menu icon (48x48): made at build time from the player's own game icon, the one inside game.EXE
+  # (scripts/3ds/home_assets.py, needs Pillow and pefile in RECOMP_PYTHON; else Motoracer.ico / goggame-*.ico),
+  # never committed. MOTORACER_3DS_ICON=<png> uses a given picture instead.
   # Without either, devkitPro's default icon.
   set(MOTORACER_3DS_ICON "" CACHE FILEPATH "48x48 home-menu icon (empty: made from the game's icon)")
   get_filename_component(_n3ds_game_dir "${GAME_EXE}" DIRECTORY)
@@ -337,7 +338,7 @@ if(NINTENDO_3DS)
   if(MOTORACER_3DS_ICON AND EXISTS "${MOTORACER_3DS_ICON}")
     set(_n3ds_icon "${MOTORACER_3DS_ICON}")
   else()
-    file(GLOB _n3ds_ico "${_n3ds_game_dir}/goggame-*.ico" "${_n3ds_game_dir}/Motoracer.ico")
+    file(GLOB _n3ds_ico "${GAME_EXE}" "${_n3ds_game_dir}/Motoracer.ico" "${_n3ds_game_dir}/goggame-*.ico")
     execute_process(COMMAND "${RECOMP_PYTHON}" -c "import PIL" RESULT_VARIABLE _n3ds_no_pil OUTPUT_QUIET ERROR_QUIET)
     if(_n3ds_ico AND _n3ds_no_pil EQUAL 0)
       set(_n3ds_icon "${CMAKE_BINARY_DIR}/n3ds-icon.png")

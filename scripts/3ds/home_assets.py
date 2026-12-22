@@ -11,14 +11,16 @@ game is in the repository).
                                                      a voice line of the game's announcer, as a WAV
     python -I scripts/3ds/home_assets.py sounds <game dir>              lists the samples of data/SFX.BKF
 
-The pictures come from the GOG installer's game icon (goggame-*.ico has a 256 px image; Motoracer.ico,
-the game's own, stops at 48 px). The sound is a sample of the game's sound bank data/SFX.BKF, as the
+The icon (and the plain banner) is the icon inside game.EXE, the one Windows shows for the game (the "M"
+on a checkered ellipse; read with pefile); without it Motoracer.ico (the same drawing), then the GOG
+installer's goggame-*.ico. The sound is a sample of the game's sound bank data/SFX.BKF, as the
 game stored it (see bkf_samples); [sample] is its index in the bank or its name (LETSGO, VOICES\GO,
 16_BITS\VOICES\MENU\LETSGO.WAV, ...; the 16-bit copy is preferred), default DEFAULT_SOUND.
 Exits with status 2 when the game folder has no icon / no such sample: the caller then builds without
 it (the 3DS shows a default icon; the banner stays silent).
 """
 import glob
+import io
 import os
 import struct
 import sys
@@ -31,10 +33,72 @@ from PIL import Image, ImageDraw
 DEFAULT_SOUND = r'16_BITS\VOICES\MENU\LETSGO.WAV'
 
 
+def content(im):
+    """im cropped to its visible part."""
+    box = im.getchannel('A').getbbox()
+    return im.crop(box) if box else im
+
+
+def exe_icon(path):
+    """The best image of an EXE's own icon (RT_GROUP_ICON / RT_ICON resources), as RGBA, or None: the
+    one whose drawing (the visible part) is largest, then the one with the most colours. game.EXE's
+    48 px image is its 32 px drawing (32x20) on a bigger, mostly empty canvas with 76 colours; the
+    32 px image has the same drawing in 210 colours, so that one is taken. Needs pefile (the
+    recompiler's Python has it)."""
+    try:
+        import pefile
+    except ImportError:
+        return None
+    try:
+        pe = pefile.PE(path, fast_load=True)
+        pe.parse_data_directories([pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+    except (OSError, pefile.PEFormatError):
+        return None
+    icons, groups = {}, []
+    res = getattr(pe, 'DIRECTORY_ENTRY_RESOURCE', None)
+    for rtype in res.entries if res else []:
+        if rtype.id not in (3, 14):          # RT_ICON, RT_GROUP_ICON
+            continue
+        for entry in rtype.directory.entries:
+            for lang in entry.directory.entries:
+                data = pe.get_data(lang.data.struct.OffsetToData, lang.data.struct.Size)
+                if rtype.id == 3:
+                    icons.setdefault(entry.id, data)
+                else:
+                    groups.append(data)
+    best = None
+    for g in groups[:1]:                      # the first group is the one Windows shows
+        for i in range(struct.unpack_from('<H', g, 4)[0]):
+            w, h, colours, res, planes, bpp, size, iid = struct.unpack_from('<BBBBHHIH', g, 6 + 14 * i)
+            if iid not in icons:
+                continue
+            data = icons[iid]
+            ico = struct.pack('<HHHBBBBHHII', 0, 1, 1, w, h, colours, res, planes, bpp, len(data), 22) + data
+            try:
+                im = Image.open(io.BytesIO(ico))
+                im.load()
+            except (OSError, ValueError):
+                continue
+            im = im.convert('RGBA')
+            drawn = content(im)
+            key = (drawn.width * drawn.height, len(im.getcolors(1 << 16) or ()), im.width)
+            if best is None or key > best[0]:
+                best = (key, im)
+    return best[1] if best else None
+
+
 def game_icon(game_dir):
-    """The largest image of the game's icon, as RGBA, or None."""
-    candidates = sorted(glob.glob(os.path.join(game_dir, 'goggame-*.ico'))) + \
-        [os.path.join(game_dir, 'Motoracer.ico')]
+    """The game's icon, as RGBA, or None. In order: the icon inside game.EXE (the one Windows shows
+    for the game: the checkered ellipse and the "M"), Motoracer.ico, the GOG installer's
+    goggame-*.ico; the largest image of each."""
+    names = {n.lower(): n for n in os.listdir(game_dir)} if os.path.isdir(game_dir) else {}
+    for exe in ('game.exe', 'motoracer.exe'):
+        if exe in names:
+            im = exe_icon(os.path.join(game_dir, names[exe]))
+            if im is not None:
+                return im
+    candidates = [os.path.join(game_dir, 'Motoracer.ico')] + \
+        sorted(glob.glob(os.path.join(game_dir, 'goggame-*.ico')))
     for path in candidates:
         if not os.path.isfile(path):
             continue
@@ -45,14 +109,39 @@ def game_icon(game_dir):
     return None
 
 
+def scaled(src, box):
+    """The visible part of src fitted into box x box: by a whole number with nearest neighbour when
+    one of at least 2 fits (crisp pixel art), else with Lanczos (on premultiplied alpha, no dark
+    fringe)."""
+    src = content(src)
+    k = box // max(src.width, src.height)
+    if k >= 2:
+        return src.resize((src.width * k, src.height * k), Image.NEAREST)
+    f = box / max(src.width, src.height)
+    size = (max(1, round(src.width * f)), max(1, round(src.height * f)))
+    return src.convert('RGBa').resize(size, Image.LANCZOS).convert('RGBA')
+
+
+def icon_backdrop(w, h):
+    # The SMDH icon has no alpha (RGB565): what is transparent in the game's icon would come out
+    # black, so the icon sits on the banner's dark blue-grey gradient instead.
+    band = Image.new('RGBA', (w, h))
+    draw = ImageDraw.Draw(band)
+    for y in range(h):
+        t = y / max(1, h - 1)
+        c = tuple(int(a + (b - a) * t) for a, b in zip((44, 52, 76), (12, 14, 24)))
+        draw.line([(0, y), (w, y)], fill=c + (255,))
+    return band
+
+
 def make_icon(src):
-    # the 3DS shows 48x48 (smdhtool also makes the 24x24 one from it); the HOME Menu draws it on its own
-    # tile, so a transparent background is fine
-    icon = src.copy()
-    icon.thumbnail((48, 48), Image.LANCZOS)
-    out = Image.new('RGBA', (48, 48), (0, 0, 0, 0))
+    # the 3DS shows 48x48; bannertool / smdhtool make the 24x24 small icon from it (2x2 averages; neither
+    # takes a separate small one). game.EXE's 32x20 drawing becomes 44x28 (1.5x would be uneven with
+    # nearest neighbour), 2 px from the edges.
+    icon = scaled(src, 44)
+    out = icon_backdrop(48, 48)
     out.alpha_composite(icon, ((48 - icon.width) // 2, (48 - icon.height) // 2))
-    return out
+    return out.convert('RGB')
 
 
 def make_banner(src):
@@ -66,12 +155,12 @@ def make_banner(src):
         t = y / (h - 1)
         c = tuple(int(a + (b - a) * t) for a, b in zip((28, 32, 48), (6, 7, 12)))
         draw.line([(0, y), (w, y)], fill=c + (255,))
-    small = src.copy()
-    small.thumbnail((1, 1), Image.LANCZOS)            # average colour of the icon
-    accent = small.convert('RGB').getpixel((0, 0))
+    px = src.load()
+    opaque = [px[x, y][:3] for y in range(src.height) for x in range(src.width) if px[x, y][3] >= 128]
+    opaque = opaque or [(128, 128, 128)]
+    accent = tuple(sum(c[i] for c in opaque) // len(opaque) for i in range(3))   # the icon's own colour
     draw.rectangle([0, h - 10, w, h - 7], fill=accent + (255,))
-    icon = src.copy()
-    icon.thumbnail((104, 104), Image.LANCZOS)
+    icon = scaled(src, 104)
     band.alpha_composite(icon, ((w - icon.width) // 2, (h - 10 - icon.height) // 2))
     return band.convert('RGB')
 

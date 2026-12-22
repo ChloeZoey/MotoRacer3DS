@@ -115,7 +115,8 @@ off: `rm -rf build/3ds` and run the script again.)
    container's when your system has none). An existing install is reused, with your settings and best
    times.
 3. Configures and builds `build/3ds` (`scripts/3ds/build.sh`, devkitPro's `3DS.cmake`). The HOME Menu
-   icon is cut from your game's icon at build time (`scripts/3ds/home_assets.py`).
+   icon is the game's own Windows icon (the "M" on a checkered flag), taken out of your `game.EXE` at
+   build time (`scripts/3ds/home_assets.py`).
 4. Packages `build/3ds-sd/3ds/MotoRacer` (`scripts/3ds/package.sh`): the program, the game files
    without the Windows launcher, GOG's support files and the readmes, the CD tracks, and 3DS settings
    in `motoracer.ini` (`scripts/3ds/settings.ini`: draw distance 1, the original).

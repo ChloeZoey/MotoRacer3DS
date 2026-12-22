@@ -41,10 +41,20 @@ nothing of the game is in the repository or a release.
   devkitPro with `DEVKITPRO`), then `scripts/3ds/package.sh` makes `build/3ds-sd/3ds/MotoRacer/`
   (`MotoRacer.3dsx`, `game/` without the Windows launcher, DLLs, GOG support files, readmes). Player
   guide: [3ds-build.md](../guides/3ds-build.md).
-- HOME Menu icon: `scripts/3ds/home_assets.py` cuts the 48x48 icon from the GOG installer's
-  `goggame-*.ico` (256 px) at build time into `build/3ds/n3ds-icon.png` (CMake custom command; needs
-  Pillow in `RECOMP_PYTHON`, the container's venv has it). `MOTORACER_3DS_ICON=<png>` overrides it.
-  Nothing of the game is committed.
+- HOME Menu icon: `scripts/3ds/home_assets.py` makes the 48x48 icon at build time into
+  `build/3ds/n3ds-icon.png` (CMake custom command; needs Pillow and pefile in `RECOMP_PYTHON`, the
+  container's venv has both) and cia.sh's SMDH from the same code. Owner's choice (2026-12-22): the
+  icon Windows shows for game.EXE (the "M" on a blue / green checkered flag ellipse), not GOG's
+  photo icon. game.EXE's RT_GROUP_ICON has 32x32 4/8 bpp, 16x16 4/8 bpp, 48x48 8 bpp and 32x32 1 bpp
+  images (MotoRacer.exe and Motoracer.ico hold the same); the 48 px one is the same 32x20 drawing on
+  a mostly empty canvas with 76 colours, the 32 px 8-bit one has 210, so the picker takes the image
+  with the largest drawing, then the most colours (the 32 px), crops it and scales it to 44x28 with
+  Lanczos on premultiplied alpha (1.5x nearest neighbour would be uneven), on a dark blue-grey
+  gradient: the SMDH icon is RGB565 without alpha, transparent pixels would be black. The 24x24 small
+  icon is made by bannertool / smdhtool from the 48 (2x2 averages; neither takes its own). Order:
+  game.EXE (MotoRacer.exe), Motoracer.ico, goggame-*.ico. The `plain` 2D banner uses it too, at a
+  whole-number nearest-neighbour scale (3x, 96x60). `MOTORACER_3DS_ICON=<png>` overrides the
+  .3dsx icon. Nothing of the game is committed.
 - 3DS defaults for `motoracer.ini`: `scripts/3ds/settings.ini`, Key=value lines that package.sh sets in
   the packaged ini's `[Recomp]` section (now `DrawDistance=1`). Graphics / platform: put the keys the
   3DS should default to there.
