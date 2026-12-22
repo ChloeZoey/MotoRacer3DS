@@ -507,6 +507,10 @@ to `build/psp/run/game/` (a copy, so test runs never change the real install). T
   up to R2 (20000) and once per P_FAR (25, ~4 Hz) beyond; skipped frames' time accumulates and the next
   update gets it (the frame-time global holds the sum for that call; `game_hook_ai_lod_after` at
   `0x47e1bb` restores it). Near the player every frame, unchanged.
+- 2026-12-22: the attract demo (`[0x4e9834]` = 2) has no bike with the player flag: the reference
+  stayed the default record and visible bikes were thinned (3DS owner: the desert demo stuttered). In
+  a demo a bike near the drawing camera (`[bike + 0x31dd]`) counts as near; thinned bikes are blended
+  between their own updates where the fixed step interpolates (not on the PSP). 16-frame-rate.md.
 - Skipping an opponent's first updates on the grid crashed the race: each bike needs 60 normal
   updates after the race setup (`game_hook_opponents` resets the counters) before it can be skipped.
 - PPSSPP race (23 opponents): 85–92% of opponent updates skipped once the field spreads out; frame
