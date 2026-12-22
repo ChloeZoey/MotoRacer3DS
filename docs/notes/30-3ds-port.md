@@ -854,6 +854,16 @@ hardware logs, instruction-count changes by Azahar.
   replays keep the player-only reference while the player rides (a replay must make the race's
   choices). After: desert demo 0% skipped, stalls 0-2 per 5 s, jerk ratio 0.30-0.38; cost, demo only:
   the logic step +0.4-0.7 ms (Azahar) where skipping had been on.
+- Bike models (the game's own LOD, `0x45f160`, per logic step from the drawing camera: full model
+  below d = 1000, reduced to 3000, a sprite beyond; d = distance / FOV): the 3DS keeps the original
+  thresholds (DrawDistance 1, so `game_hook_bike_lod` divides by 1; the desktop's DrawDistance 2 moves
+  them 6x out). Checked on the 3DS draw path: the same race frame with `MOTORACER_BIKE_LOD_SCALE=0.25`
+  (sprites from 750) shows the sprite at the model's size and place (only the pose differs): no
+  scaling fault, the model / sprite switch is the original's. Moving it out costs (Azahar, Snow Ride
+  race, 7 windows of 5 s): x2 +0.45 ms of game-thread work per frame (24.56 -> 25.01), +4% triangles.
+  Not changed: logic frames on hardware already reach 16.5 of 16.7 ms (hw10: logic 3.7 + its draw
+  12.8). If the owner still sees popping now that the AI LOD jumps are gone, x2 is the measured next
+  step (one line in `game_hook_bike_lod`).
 - The hardware logs (hw10) also show post-race replays at ~60 logic steps a second (299 per 5 s):
   replays recorded per drawn frame, i.e. a build before ec709be. With ec709be a replay runs 150 / 5 s
   (Azahar, 60 fps).
