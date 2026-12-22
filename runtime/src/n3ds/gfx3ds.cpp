@@ -324,14 +324,18 @@ void render_main(void *) {
 // inside citro3d. This hook is registered after citro3d's, so it runs first (libctru calls the newest
 // hook first): it lets the render thread finish its frame; nothing new is posted until aptMainLoop
 // returns (the game thread is the only poster).
+// Bounded (500 ms): a render thread stuck in its frame must not hang the console at HOME / sleep / close.
 aptHookCookie apt_cookie;
+bool drain_for(uint64_t max_us);
 void apt_hook(APT_HookType t, void *) {
     switch (t) {
     case APTHOOK_ONSUSPEND:
     case APTHOOK_ONSLEEP:
     case APTHOOK_ONEXIT:
         apt_suspended = true;
-        drain();
+        if (!drain_for(500000))
+            log("3ds gfx: apt hook %d: the render thread is still busy after 500 ms (at %s); going on\n", static_cast<int>(t),
+                stage_render);
         break;
     case APTHOOK_ONRESTORE:
         after_applet();   // the render thread is idle (drained at suspend)
@@ -388,10 +392,19 @@ void start_render_thread() {
 // the Homebrew Launcher. Our threads' stacks are in that heap, and the GPU must not be reading the arenas
 // or writing the framebuffers then: the render thread finishes and ends, the watchdog ends, then citro3d
 // and gfx shut down (gfxExit also ends GSP's event thread, which runs the timeline callbacks).
+// Bounded: if the render thread or the GPU is stuck after 2 s, shutting citro3d / gfx down would wait
+// for it forever: the process ends at once instead (svcExitProcess; the log flushed first).
+[[noreturn]] void exit_now(const char *what) {
+    log("3ds gfx: exit: %s after 2 s (render thread at %s): ending the process without shutting citro3d down\n", what,
+        stage_render);
+    fflush(nullptr);
+    svcExitProcess();
+    for (;;) {}
+}
 void shutdown() {
     watchdog_stop = true;
     if (async_on && render_thread) {
-        drain();
+        if (!drain_for(2000000)) exit_now("the render thread is still busy");
         LightLock_Lock(&job_lock);
         render_stop = true;
         CondVar_Broadcast(&job_cv);
@@ -403,6 +416,7 @@ void shutdown() {
     if (watchdog_thread && R_SUCCEEDED(threadJoin(watchdog_thread, 1000000000ULL))) threadFree(watchdog_thread);
     watchdog_thread = nullptr;
     if (framing) return;   // exit inside a frame on this thread: leave citro3d as it is
+    if (!gxCmdQueueWait(gxq(), 2000000000LL)) exit_now("the GPU queue is still running");
     C3Di_RenderQueueWaitDone();
     C3D_Fini();
     gfxExit();
@@ -568,16 +582,24 @@ void wait_job(void *arg) {
     game_wait_us += now_us() - t0;
 }
 
-void drain() {
-    if (!async_on) return;
+namespace {
+// max_us 0: no limit. false: still busy after max_us.
+bool drain_for(uint64_t max_us) {
+    if (!async_on) return true;
     const uint64_t t0 = now_us();
     STAGE("drain");
     LightLock_Lock(&job_lock);
-    while (job_fn || job_running) CondVar_WaitTimeout(&job_cv, &job_lock, JOB_WAIT_NS);
+    bool idle;
+    while (!(idle = !job_fn && !job_running) && (!max_us || now_us() - t0 < max_us))
+        CondVar_WaitTimeout(&job_cv, &job_lock, JOB_WAIT_NS);
     LightLock_Unlock(&job_lock);
-    STAGE("drain: done");
+    STAGE(idle ? "drain: done" : "drain: timed out");
     game_wait_us += now_us() - t0;
+    return idle;
 }
+}  // namespace
+
+void drain() { drain_for(0); }
 
 // MOTORACER_3DS_SHOT=<ms> [<ms> ...] (dev): at the first frame begun after each time (since start), the
 // targets as the previous frame left them (the GPU has finished it) are written to
