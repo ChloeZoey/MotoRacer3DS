@@ -50,6 +50,9 @@ const char *provider_name(); // its name for the game's connection list
 // Sessions of `app` seen lately: scans run in the background; a first call (or one after a pause)
 // waits for a scan of about `ms`.
 std::vector<SessionInfo> find_sessions(const Guid &app, uint32_t ms);
+// An explicit refresh (the session page's X): a scan starts now, and sessions it does not see leave the list
+// at once instead of after SEEN_MS.
+void refresh_sessions();
 bool found_session(const Guid &instance, SessionInfo &out);   // one find_sessions returned
 
 bool host_session(const SessionInfo &desc);   // this machine becomes the host

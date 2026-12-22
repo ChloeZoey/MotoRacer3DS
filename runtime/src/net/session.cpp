@@ -140,6 +140,7 @@ struct State {
     std::vector<uint32_t> found_seen;
     Guid scan_app{};
     bool scanning = false, scan_requested = false;
+    bool refresh_requested = false;      // refresh_sessions: the next scan replaces the list (no 4 s grace)
     uint32_t scan_ms = 0, scans_done = 0, scan_done_at = 0, last_enum = 0;
     std::map<uint16_t, Peer> peers;      // host: clients; client: the host (node 1)
     uint16_t my_node = 0;
@@ -511,8 +512,8 @@ void pump() {
     }
 }
 
-// Merges a scan's results (lock held).
-void scan_results(const std::vector<Found> &got) {
+// Merges a scan's results (lock held). purge (an explicit refresh): sessions this scan did not see go now.
+void scan_results(const std::vector<Found> &got, bool purge) {
     const uint32_t t = now();
     for (const auto &f : got) {
         Reader r(f.advert.data(), f.advert.size());
@@ -531,7 +532,7 @@ void scan_results(const std::vector<Found> &got) {
         }
     }
     for (size_t i = st.found.size(); i-- > 0;)
-        if (t - st.found_seen[i] > SEEN_MS) {
+        if (t - st.found_seen[i] > SEEN_MS || (purge && st.found_seen[i] != t)) {
             st.found.erase(st.found.begin() + static_cast<long>(i));
             st.found_links.erase(st.found_links.begin() + static_cast<long>(i));
             st.found_seen.erase(st.found_seen.begin() + static_cast<long>(i));
@@ -550,7 +551,7 @@ void worker_main(void *) {
 void worker_main() {
 #endif
     while (!worker_stop.load(std::memory_order_acquire)) {
-        bool scan = false;
+        bool scan = false, purge = false;
         uint32_t ms = 0;
         {
             std::lock_guard<std::recursive_mutex> lock(st.mu);
@@ -558,6 +559,8 @@ void worker_main() {
             if (st.scan_requested && st.role == Role::None && st.link) {
                 st.scan_requested = false;
                 st.scanning = scan = true;
+                purge = st.refresh_requested;
+                st.refresh_requested = false;
                 ms = st.scan_ms;
             }
         }
@@ -566,7 +569,7 @@ void worker_main() {
             // (host_session / join_session wait for the scan to end)
             const auto got = st.link->scan(ms);
             std::lock_guard<std::recursive_mutex> lock(st.mu);
-            scan_results(got);
+            scan_results(got, purge);
             st.scanning = false;
             st.scan_done_at = now();
             st.scans_done++;
@@ -675,6 +678,14 @@ std::vector<SessionInfo> find_sessions(const Guid &app, uint32_t ms) {
         st.scan_requested = true;
     }
     return st.found;
+}
+
+void refresh_sessions() {
+    std::lock_guard<std::recursive_mutex> lock(st.mu);
+    if (!link() || st.role != Role::None || !st.scans_done) return;   // (no scan yet: the first one is under way)
+    st.refresh_requested = true;
+    st.scan_requested = true;   // at once if the worker is idle, else right after the scan running now
+    rt::log("net: session list refresh requested\n");
 }
 
 bool found_session(const Guid &instance, SessionInfo &out) {

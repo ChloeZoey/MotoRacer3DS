@@ -21,7 +21,9 @@ CMake `MOTORACER_LINK`: on by default for the 3DS, off elsewhere (`-DMOTORACER_L
   session or player data, and no lobby.
   - Session page 7 (Games / Players lists, New game / Join / Back): EnumSessions
     (DPSESSIONDESC2 with the game's application GUID at `0x4dbfb8`, timeout 0, flags AVAILABLE).
-    The game calls it on every frame of the page. The callback `0x448fb0` copies up to 64 sessions.
+    The game calls it every SESSIONS REFRESH RATE seconds (Options, `[0x4dc044]`, 0-30; next time in
+    `[0x53f550]`), and with the rate at 0 only when its Refresh button (`[0x504bc0]`, shown only then)
+    is clicked (corrected 2026-12-22: not every frame). A failed EnumSessions goes back to page 2. The callback `0x448fb0` copies up to 64 sessions.
     EnumPlayers(DPENUMPLAYERS_SESSION) on the selected session lists its riders before joining.
   - New game: Open(DPOPEN_CREATE, flags KEEPALIVE | MIGRATEHOST, max 8 players, the session named
     after the player). Join: Open(DPOPEN_JOIN, guidInstance). Then CreatePlayer (DPNAME short name =
@@ -181,6 +183,36 @@ CMake `MOTORACER_LINK`: on by default for the 3DS, off elsewhere (`-DMOTORACER_L
   "The game's windowed mode").
 - The session worker thread is joined at exit (it faulted on its freed stack after the game quit: the
   owner's crash dump); the UDS atexit handler stops it before `udsExit`.
+
+## 3DS: straight to the games page, refresh (2026-12-22)
+Owner: "Play Link does not have a refresh or search button", "Play Link should go directly to the
+session menu".
+- Direct (3DS only, `menu_nav.cpp`): the 3DS lists one provider, so the main menu's Link (its page
+  change at 0x442e4c, `game_hook_main_menu_page`) does what the connection page does when its entry is
+  chosen — the page's set-up 0x486860 (releases an old DirectPlay object, DirectPlayEnumerateA once),
+  DirectPlayCreate for entry 0 (0x4542c0(0x5f5ac8, &[0x4dc104])), `[0x4dbcf8]` = 1 — and opens page 7
+  instead of 2 (log `play link: one provider (Local wireless) -> straight to the session page`). With
+  another provider count or a failure the connection page opens as before. The session page's ways back
+  to page 2 (Back 0x449db8, failed EnumSessions 0x4497a3 / 0x449f5f; `game_hook_session_back`) release
+  the DirectPlay object and go to the main menu (3).
+- Refresh: while the session page is open the game asks at least every second (`[0x53f550]` clamped to
+  now + 1 s; a PC's CONFIG.BPT has 5+ s), so with the background scans (`RESCAN_MS` 1 s, `SEEN_MS` 4 s)
+  a new host shows within ~1-2 s and a closed one goes within ~2-5 s. X (`game::menu_button`, every
+  pad) refreshes at once: `net::refresh_sessions()` requests a scan whose result replaces the list
+  (sessions it did not see go now, no 4 s grace) and the game asks again 0.8 s later; with the rate at
+  0 X clicks the game's Refresh button instead. The 3DS shows "X : REFRESH" in the page header.
+  `session page: N game(s) listed (at T ms)` is logged when the count changes. A game that shows up
+  while the cursor still rests on New game (where an empty list puts it) moves the cursor to Join, as
+  when the page opens with a game listed (before, the cursor stayed on New game and A hosted a second
+  game).
+- Desktop test (two instances over UDP, pad autokeys; each instance's game folder needs the CD tracks
+  (*.wav, symlinks do), else the game's CD check 0x442740 sends New game through the select-mode pages
+  and no session is created): B waits on the games page; A hosts at B's ~66 s -> B lists it at 66.97 s;
+  A disconnects at ~86.8 s and B presses X right after -> 0 games at 87.66 s; A hosts again -> B lists
+  it at 99.7 s. Without X: hosted ~66 s -> listed 67.0 s; disconnected ~86.8 s -> gone at 89.1 s.
+  End to end after these changes: B waits on the games page, A hosts (listed on B 68.5 s), B's cursor
+  goes to Join, A on B joins (`joined "DSI" ... as node 2`), A on B validates, A on the host starts:
+  both run the race (`race setup 1`, 1801 logic steps on B).
 
 ## What remains
 1. **UDS on hardware / two emulators.** Unverified: joining over UDS, UDS timing, how long a

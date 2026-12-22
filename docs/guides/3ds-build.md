@@ -63,7 +63,7 @@ versions, checksum-verified — into `build/cia-tools`.)
 | ZR / ZL (New 3DS) | accelerate / brake (same as A / B) | — |
 | Circle Pad / D-pad | steer | move |
 | R / L | gear up / down (manual gears) | Select race: laps + / − |
-| X | stunts / turbo | Choose bike: automatic / manual gears; Select race: TIME ATTACK on / off |
+| X | stunts / turbo | Choose bike: automatic / manual gears; Select race: TIME ATTACK on / off; Play Link games: refresh the list |
 | Y (hold) | rear view (look back) | Play Link lobby: type a message |
 | Start | pause | back |
 | Select | speedometer on / off | — |
@@ -102,7 +102,8 @@ directly). Each console needs this build and its own copy of the game files.
    wireless, so its choice page is skipped; B there goes back to the main menu).
 3. Console 1: the cursor is on **New game**: press A. You are the host; the lobby opens.
 4. Console 2: wait a second or two until the host's game shows in the **Games** list (its riders show
-   on the right); the cursor is on **Join**: press A.
+   on the right); the cursor is on **Join**: press A. The list refreshes itself every second (a game
+   that closed goes within a few seconds); **X** refreshes it at once.
 5. Console 2: the cursor is on **Validate**: press A when ready (the rider's light turns on).
 6. Console 1: once every rider is ready, **Start** appears and the cursor moves to it: press A.
 

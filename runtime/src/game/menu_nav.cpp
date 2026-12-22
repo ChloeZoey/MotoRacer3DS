@@ -28,6 +28,9 @@
 #include "runtime.h"
 #include "game/game_hooks.h"
 #include "platform/platform.h"
+#ifdef MOTORACER_LINK
+#include "net/session.h"
+#endif
 
 using namespace rt;
 
@@ -44,6 +47,13 @@ constexpr uint32_t VK_UP = 0x26, VK_DOWN = 0x28, VK_NUMPAD1 = 0x61, VK_NUMPAD8 =
 // lobby
 constexpr uint32_t START_SPRITE = 0x5049b0;                          // host, once every rider is ready
 constexpr uint32_t VALIDATE_SPRITE = 0x5049cc, UNVALIDATE_SPRITE = 0x5049d0;   // a client's ready button
+
+// session page: the game's own refresh (per frame 0x449680): EnumSessions every "SESSIONS REFRESH RATE"
+// seconds (Options, [0x4dc044], 0..30; the next time in [0x53f550], timeGetTime ms), or with 0 only when
+// its Refresh button ([0x504bc0], registered only then) is clicked
+constexpr uint32_t REFRESH_RATE = 0x4dc044, NEXT_ENUM = 0x53f550, REFRESH_SPRITE = 0x504bc0;
+constexpr uint32_t AUTO_ENUM_MS = 1000;
+bool refresh_pending = false;   // X pressed on the session page (game::menu_button)
 
 int opened = -1;            // the Link page open at the last call of the hook
 uint64_t last_call_ms = 0;  // ... and when (a gap: the page was left and opened again)
@@ -164,6 +174,36 @@ void chat_feed(uint32_t menu) {
     M[LAST_CHAR] = static_cast<uint8_t>(chat_pending[chat_pos++]);
 }
 
+// The session page's list of games. The game asks for it every SESSIONS REFRESH RATE seconds (5 or more
+// in a config made on a PC: a host that appears or leaves showed up to that late) and our EnumSessions
+// answers from the background scan (net/session.cpp, a scan a second while asked). While the page is
+// open the game asks at least every second (AUTO_ENUM_MS) whatever the rate, so new games show and
+// closed ones go within ~1-5 s (a game unseen for 4 s is dropped). X (game::menu_button) refreshes at once: a
+// new scan whose result replaces the list (games it did not see go now), shown at the next ask, which
+// comes right away; with the rate at 0 (manual) X clicks the game's own Refresh button instead.
+void session_refresh(uint32_t menu, const Item *items, int n) {
+    const uint32_t rate = RD32(REFRESH_RATE), now = static_cast<uint32_t>(SDL_GetTicks());
+    if (refresh_pending) {
+        refresh_pending = false;
+#ifdef MOTORACER_LINK
+        net::refresh_sessions();
+#endif
+        if (rate) {
+            WR32(NEXT_ENUM, now + 800);   // (the scan takes ~0.7 s: the next ask gets its result)
+        } else {
+            const int refresh = find_sprite(items, n, REFRESH_SPRITE);
+            if (refresh >= 0) WR32(menu + ACTIVATED, static_cast<uint32_t>(refresh));
+        }
+    }
+    if (rate && static_cast<int32_t>(RD32(NEXT_ENUM) - now) > static_cast<int32_t>(AUTO_ENUM_MS)) WR32(NEXT_ENUM, now + AUTO_ENUM_MS);
+    static int listed = -1;
+    const int games = static_cast<int32_t>(RD32(SESSIONS));
+    if (games != listed) {
+        listed = games;
+        log("session page: %d game(s) listed (at %u ms)\n", games, now);
+    }
+}
+
 extern "C" void game_hook_link_menu_nav(void) {
     const uint32_t menu = RD32(MENU);
     if (!menu) return;
@@ -226,6 +266,15 @@ extern "C" void game_hook_link_menu_nav(void) {
         const int start = find_sprite(items, n, START_SPRITE);
         if (start >= 0 && !had_start && cursor == own_rider_row(items, n)) WR32(menu + CURSOR, static_cast<uint32_t>(start)), cursor = start;
         had_start = start >= 0;
+    }
+    // session page: a game that shows up while the cursor rests on New game (where it starts with an
+    // empty list) takes the cursor to Join, as when the page opens with a game listed
+    static bool had_join = false;
+    if (page == kSessionPage) {
+        const int join = find_sprite(items, n, JOIN_SPRITE);
+        if (join >= 0 && !had_join && cursor == find_sprite(items, n, NEW_GAME_SPRITE)) WR32(menu + CURSOR, static_cast<uint32_t>(join)), cursor = join;
+        had_join = join >= 0;
+        session_refresh(menu, items, n);
     }
     // session page: the cursor on a game in the list selects it (as a click on the row does)
     if (page == kSessionPage && cursor >= 0 && cursor < n && is_session_row(items[cursor]) && items[cursor].usable &&
@@ -424,6 +473,8 @@ extern "C" void game_hook_menu_hints(void) {
         if (p.minus >= 0 && p.plus >= 0) hint = p.ta >= 0 ? "L/R: LAPS  X: TIME ATTACK" : "L/R: LAPS";
     } else if (page == kBikePage) {
         if (bike_page_ok(items, n)) hint = "X: AUTOMATIC / MANUAL";
+    } else if (page == kSessionPage) {
+        hint = "X: REFRESH";
     }
     if (hint.empty()) return;
     static uint32_t text = 0;
@@ -447,6 +498,11 @@ bool menu_button(char b) {
     const uint32_t menu = RD32(MENU);
     if (!menu) return false;
     const int page = menu_page();
+    if (page == kSessionPage && b == 'X') {
+        refresh_pending = true;
+        log("session page: X -> refresh the list of games\n");
+        return true;
+    }
     int n = static_cast<int>(RD32(menu + COUNT));
     if (n <= 0 || page != kSelectRacePage && page != kBikePage) return false;
     if (n > 32) n = 32;
