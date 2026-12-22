@@ -113,8 +113,9 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
     }
     if (!g::bottom_skip_black()) g::draw_on(g::BOTTOM, true, 0x000000FF);   // black, unless it shows black already
     g::note_bottom(true);
+    // (no arena_flip: this frame's vertices are draw_quad's; the vertex arena holds the Direct3D recording,
+    // which may have draws pending for its own hand-over)
     g::frame_end();
-    g::arena_flip(ticket);
     g::rstats.frames++;
     g::cpu_frame_presented = true;
     g::rstats.cpu_present_us += (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);

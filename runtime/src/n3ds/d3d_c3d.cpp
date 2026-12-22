@@ -83,8 +83,12 @@ bool tex16() {
     return on;
 }
 
+// Retired while recording: the frame that carries the recording (its ticket is issued at the hand-over,
+// render()) may still draw it, and tickets issued in between (a CPU-drawn present16 frame) say nothing
+// about that frame. So retirements wait here until render() tags them with the recording's own ticket.
+std::vector<TexData *> retired_recording;
 void retire(TexData *d) {
-    if (d) graveyard.push_back({d, g::issued() + 1});
+    if (d) retired_recording.push_back(d);
 }
 // Frees what the GPU can no longer read: retired while recording a frame the GPU has finished (earlier
 // commands of that frame may still use it). all: everything (nothing is in flight).
@@ -429,6 +433,7 @@ bool cpu_dirty = false;                       // the guest back buffer is newer 
 constexpr int NUPLOAD = 6;
 C3D_Tex upload_tex[NUPLOAD];
 uint32_t upload_ticket[NUPLOAD] = {};
+std::vector<int> upload_recording;   // upload slots used by the recording: tagged with its ticket in render()
 int upload_next = 0;
 bool upload_ready = false;
 
@@ -482,7 +487,8 @@ void record_upload() {
     upload_next = (upload_next + 1) % NUPLOAD;
     C3D_Tex *t = &upload_tex[k];
     g::wait_done(upload_ticket[k]);
-    upload_ticket[k] = g::issued() + 1;
+    upload_ticket[k] = ~0u;   // in use by the recording (render() sets its ticket)
+    upload_recording.push_back(k);
     g::downscale_to_tex(M + target->mem, g_w, g_h, target->pitch, false, static_cast<uint16_t *>(t->data), 512, s_w,
                           s_h);
     GSPGPU_FlushDataCache(t->data, t->size);
@@ -1360,6 +1366,10 @@ void render(bool present, bool race) {
     if (present && race) n3ds_map::snapshot(f->map, hud_rects.data(), static_cast<int>(hud_rects.size()));   // its dots go into the arena flushed below
     else f->map = n3ds_map::Snap{};
     f->ticket = g::issue();
+    for (TexData *d : retired_recording) graveyard.push_back({d, f->ticket});
+    retired_recording.clear();
+    for (int k : upload_recording) upload_ticket[k] = f->ticket;
+    upload_recording.clear();
     f->uploads.swap(vram_pending);
     vram_pending.clear();
     for (const VramUpload &u : f->uploads) staging_graveyard.push_back({u.src, f->ticket});
