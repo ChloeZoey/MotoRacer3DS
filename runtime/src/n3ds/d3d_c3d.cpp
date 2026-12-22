@@ -783,8 +783,12 @@ void hud_layout() {
     static bool sticky_used[6];
     static std::vector<const TexData *> gauge_tex;   // the textures the gauges' sprites used this race
     static std::vector<const TexData *> group_tex[6];   // the textures each group's sprites used this race
+    struct Quad { Box b; float u, v; const TexData *t; };   // a sprite quad: where, and which texels
+    static std::vector<Quad> prev_quads;   // the previous race frame's sprite quads and elements (motion)
+    static std::vector<Box> prev_elems;
     if (race_reset || g::cpu_frame_presented) {
         race_reset = g::cpu_frame_presented = false;
+        prev_quads.clear(), prev_elems.clear();
         for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false, group_tex[k].clear();
         gauge_tex.clear();
     }
@@ -809,12 +813,58 @@ void hud_layout() {
     // needle). A rule for every group (dfefdff) also pulled the pause menu's text, in the same font as the
     // corner texts, into groups 0 / 3: the menu split between the screens (owner, hardware).
     constexpr int GAUGES = 5;
+    // Elements on the move stay on the top screen (owner: menu elements "on the bottom screen moving away
+    // at the start of the race"). At a race start the game slides its two information lines (8x8 font, y
+    // 206 / 230) out to the left at ~10 px a frame; once past the left third they were taken for a
+    // corner element (group 2) and slid across the bottom screen for ~12 frames, and they also grew group
+    // 2's box (the track map then shrank). The HUD's own text never moves: digits change in place, so most
+    // of an element's glyph quads are where they were in the previous frame, showing the same glyph. An
+    // element that overlaps one of the previous frame but has fewer than half of its sprite quads equal to
+    // one of the previous frame (place, texture and texel coordinates: the sliding lines move 7-11 px a
+    // frame with 8-px glyphs, so places alone often coincide) is on the move — unless it lies inside a
+    // group's box from before (the gauges' moving parts).
+    std::vector<Quad> cur_quads;
+    std::vector<Box> cur_elems;
+    std::vector<int> moving(n, -1);   // by root: -1 unknown, 0 still, 1 moving
+    auto same = [](const Box &a, const Box &b) {
+        return std::fabs(a.x0 - b.x0) <= 0.5f && std::fabs(a.y0 - b.y0) <= 0.5f && std::fabs(a.x1 - b.x1) <= 0.5f &&
+               std::fabs(a.y1 - b.y1) <= 0.5f;
+    };
+    for (size_t r = 0; r < n; r++) {
+        if (root(r) != r || box[r].x1 < box[r].x0) continue;
+        const Box &b = box[r];
+        cur_elems.push_back(b);
+        bool inside = false;
+        for (int k = 0; k < 6 && !inside; k++)
+            inside = sticky_used[k] && b.x0 >= sticky[k].x0 - 1 && b.x1 <= sticky[k].x1 + 1 && b.y0 >= sticky[k].y0 - 1 &&
+                     b.y1 <= sticky[k].y1 + 1;
+        bool existed = false;
+        for (const Box &o : prev_elems) existed |= b.x0 < o.x1 && o.x0 < b.x1 && b.y0 < o.y1 && o.y0 < b.y1;
+        if (inside || !existed) { moving[r] = 0; continue; }
+        int quads = 0, kept = 0;
+        for (size_t i = 0; i < n; i++) {
+            const Cmd &c = cmds[hud[i]];
+            if (!c.screen || root(i) != r) continue;
+            const Box q{c.x0, c.y0, c.x1, c.y1};
+            const TLVertex &v0 = c.verts[c.idx[0]];
+            quads++;
+            for (const Quad &o : prev_quads)
+                if (o.t == c.tex && o.u == v0.tu && o.v == v0.tv && same(q, o.b)) { kept++; break; }
+        }
+        moving[r] = quads > 0 && 2 * kept < quads ? 1 : 0;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (const Cmd &c = cmds[hud[i]]; c.screen)
+            cur_quads.push_back({{c.x0, c.y0, c.x1, c.y1}, c.verts[c.idx[0]].tu, c.verts[c.idx[0]].tv, c.tex});
+    prev_quads.swap(cur_quads);
+    prev_elems.swap(cur_elems);
     std::vector<int> group_of(n, -1);
     for (size_t i = 0; i < n; i++) {
         if (!member[i]) continue;
         const Cmd &c = cmds[hud[i]];
         const Box &b = box[root(i)];
         int gi = -1;
+        if (moving[root(i)] == 1) continue;   // on the move: top screen
         const bool too_big = b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f;   // fades, backdrops, the race-end place
         const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
         if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
