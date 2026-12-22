@@ -123,6 +123,9 @@ void load(const std::string &game_dir) {
     // The original draw distance: the game's transformed-vertex pool keeps its 8000 vertices in the compact
     // guest layout, and 2x overflowed it at a race start (Azahar: 11174, then a crash).
     if (!getenv("MOTORACER_DRAW_DISTANCE")) s.draw_distance = 1;
+    // The pad is the only input: its menu mapping (A / B / D-pad, the name and record screens' buttons)
+    // must stay on. GAMEPAD IN MENUS is not offered on the Recomp page (recomp_menu.cpp).
+    s.controller_menus = true;
 #endif
     if (s.d3d) {
         // GOG's launcher adds these when its D3D / ZBuffer options are on.

@@ -126,12 +126,13 @@ std::vector<Row> make_rows() {
              edit().widescreen = !settings::get().widescreen;
              save("Widescreen", settings::get().widescreen ? "auto" : "off");
          }},
-#endif
+        // 3DS: not offered either: the pad is the only input, its menu mapping stays on (settings.cpp)
         {"GAMEPAD IN MENUS", [] { return std::string(on_off(settings::get().controller_menus)); },
          [] {
              edit().controller_menus = !settings::get().controller_menus;
              save("ControllerMenus", settings::get().controller_menus ? "1" : "0");
          }},
+#endif
 #ifndef __PSP__
         {"SMOOTH BIKE PITCH", [] { return std::string(on_off(settings::get().pitch_smoothing)); },
          [] {

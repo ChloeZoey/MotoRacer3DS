@@ -502,7 +502,9 @@ Owner: hide graphical options the user should not touch on this hardware. Remove
   indirect call/jump to unknown guest address` through the overwritten timeGetTime import slot 0x70da04,
   twice in four runs). The packaged ini already said 1; the setting is now forced to 1 at load
   (`MOTORACER_DRAW_DISTANCE` still overrides). A longer distance would need the pool moved out of the
-  image (as on the desktop). Kept: GAMEPAD IN MENUS, SMOOTH BIKE PITCH, ALL TRACKS.
+  image (as on the desktop). GAMEPAD IN MENUS too (2026-12-22, owner): the pad is the only input, so the
+  menu mapping is forced on at load (`settings.cpp`, whatever motoracer.ini says). Kept: SMOOTH BIKE
+  PITCH, ALL TRACKS.
 - Forced at load whatever a copied or edited file says: motoracer.ini frame rate -2, vsync on, Direct3D
   on, the runtime's display modes on (`settings.cpp`; `MOTORACER_FRAMERATE` / `_VSYNC` / `_RENDERER`
   still override for tests); the game's D3D on and FullScreen on (0x42b15a), 16/9 MODE on (per frame,
