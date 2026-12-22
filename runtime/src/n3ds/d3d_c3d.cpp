@@ -1359,6 +1359,15 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     }
     c.hud = hud;
     c.screen = hud && screen;
+    // The game's 50% blend (SRCBLEND = DESTBLEND = INVSRCALPHA) in the 3D view: the bike shadows (and the
+    // smoke). A shadow lies on the ground with depth writes on, and the game sometimes draws the ground
+    // polygon under it afterwards (the start grid, the dirt / snow tracks): that ground then failed the
+    // depth test where the shadow was, and the shadow stayed blended over whatever the colour buffer held
+    // (the previous frame, or black): white or black squares under the bikes. Without its depth write the
+    // ground drawn later covers it, as the ground drawn earlier is shaded by it.
+    // MOTORACER_3DS_SHADOW_ZWRITE=1 (dev): the game's depth write.
+    static const bool shadow_zwrite = getenv("MOTORACER_3DS_SHADOW_ZWRITE") != nullptr;
+    if (!hud && !shadow_zwrite && s.blend && s.src == 6 && s.dst == 6) s.zwrite = 0;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
     if (c.screen && c.tex && !s.mag) snap_sprite_texels(c);
     // menus (the last presented frame was not a race's): a draw spanning most of the picture is a page as
