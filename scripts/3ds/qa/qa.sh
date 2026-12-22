@@ -28,8 +28,9 @@ CK="python3 -I $QA_SNAPSHOT.py"
 
 # keyboard path: intro -> title -> name (Enter keeps DSI) -> main menu -> Solo -> Single race -> track page
 TO_TRACKS="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT ENTER 4000 UP UP ENTER 4000"
-CONTINUE="UP UP UP ENTER"                 # track page: Continue on the shown track
-START_BIKE="4000 DOWN DOWN ENTER"         # bike page: Start
+# pages open with the cursor on their main button (Continue / Start) and ENTER is that button's shortcut
+CONTINUE="ENTER"                          # track page: Continue on the shown track
+START_BIKE="4000 ENTER"                   # bike page: Start
 SOLO_RACE="$TO_TRACKS $CONTINUE $START_BIKE"
 
 run() {   # run <name> <secs> KEY=VALUE...
@@ -187,9 +188,9 @@ s_practice() {
     $CK navreach S2 "$l" 10 4,5          # A-T / M-T
     $CK note S2 MANUAL "bike page: transmission value change after A on A-T / M-T (shots in $OUT/practice.shots)"
 }
-s_link() {   # main menu -> Play Link -> (protocol page: Local wireless) -> sessions -> New game -> lobby -> chat -> back -> exit
-    local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 5000 DOWN 800 ENTER 7000 ENTER 8000"
-    k="$k ESC 4000 ESC 4000 ESC 4000 ESC 4000 ESC"     # lobby -> sessions -> protocol -> main menu -> ESC = Exit
+s_link() {   # main menu -> Play Link -> sessions (no protocol page on the 3DS) -> New game -> lobby -> chat -> back -> exit
+    local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 7000 ENTER 30000"
+    k="$k ESC 4000 ESC 4000 ESC 4000 ESC"              # lobby -> sessions -> main menu -> ESC = Exit
     QA_UNTIL="guest exited" run link 200 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 MOTORACER_NET_LOG=1 \
         "MOTORACER_SWKBD_TEXT=QA here" "MOTORACER_FAKE_HID=44000 Y 3000 Y 3000 Y 3000 Y 3000 Y 3000 Y" \
         "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 44000 1500 200000)"
@@ -232,12 +233,10 @@ s_o3ds() {
     $CK fps X7 "$(L o3ds)" 30   # old 3DS in Azahar: about 40-48 fps in race (information; the console is the reference)
 }
 
-track_keys() {   # track_keys <n>: from Speed Bay, n x next track, then Continue. On the track page an arrow
-    # from no cursor picks Back (0), RIGHT then moves to the right arrow (3); SPACE activates the cursor's
-    # item (ENTER is Continue's shortcut, whatever the cursor)
+track_keys() {   # track_keys <n>: from Speed Bay, n x next track (RIGHT, the arrows' shortcut while the
+    # cursor is on Continue), then Continue
     local k="" i
-    [ "$1" -gt 0 ] && k="DOWN 700 RIGHT 700"
-    for ((i = 0; i < $1; i++)); do k="$k SPACE 2500"; done
+    for ((i = 0; i < $1; i++)); do k="$k RIGHT 2500"; done
     echo "$k 1500 ENTER"
 }
 s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y rear view, pause open / close
