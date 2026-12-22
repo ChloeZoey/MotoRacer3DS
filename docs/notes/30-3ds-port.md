@@ -51,8 +51,40 @@ nothing of the game is in the repository or a release.
 - Optional `.cia` (`N3DS_CIA=1`, `scripts/3ds/cia.sh`, `packaging/3ds/cia.rsf`): makerom 0.18.4 and
   bannertool 1.2.0 (diasurgical), pinned and SHA-256 checked (`scripts/3ds/get_cia_tools.sh`, the
   same pins as the owner's Folio project; Linux x86-64 builds that run in the container's glibc 2.36).
-  Unique ID `0xF7D4C` (title ID `000400000F7D4C00`). Banner: the game icon on a dark band (256x128)
-  and a voice line of the announcer, both made from the player's files at build time (never committed).
+  Unique ID `0xF7D4C` (title ID `000400000F7D4C00`). Banner: a picture of the title logo and a bike
+  (or a 3D scene, below) and a voice line of the announcer, all made from the player's files at build
+  time (never committed).
+- Banner art (`scripts/3ds/banner_scene.py`, 2026-12-22). Game formats, read from the data and checked
+  by drawing them: BKF archives; RAW pictures are Image Alchemy "mhwanh" (32-byte header, BE w/h/palette
+  count; 24-bit RGB or 768-byte palette + indices), black = colour key; 3DF meshes (u16 1, u16 nverts,
+  float xyz, then polygons `u16 n, u16 n, u16 idx[n]`, u16 0 at the end); MAP texturing (0x200 header,
+  0x80 per polygon: u16 n, two u32 u[4]/v[4] sets, the second is what the game draws with, flags at
+  +0x4A: 0x200000 textured, bit 0 = page BNK00_01 instead of BNK00_00 / CORPS.RAW; else RGB555 colour
+  in the top half). Bike: `SPEED.BKF` `MEDIUM\CORPS.3DF` (bike + rider already posed, metres; the
+  detailed `CORPS.3DF` is in bind pose and needs `CORPS.SKL`/`.PIV`/`.ROT`, not decoded). Logo:
+  `PAGES.BKF` `TITLEMR\{ELLIPSE,MOTO,RACER}.3DF` quads on `TITLEMR\BNK00_00.RAW`; that MOTO is the
+  intro's motion-blurred one, the sharp one is taken from `TITLEGP\` (same lettering; its RACER has
+  "GP" under it, so RACER stays TITLEMR's). The flat 256x128 picture (`home_assets.py banner`,
+  `N3DS_BANNER_ART=bike|bike=<name>|plain`) is drawn by a small software renderer (z-buffer, nearest
+  texels, 3x supersampled) and ordered-dithered to 4 bits per channel (bannertool stores RGBA4444).
+  Any read error gives the old icon banner.
+- 3D banner (`N3DS_BANNER=3d`, `scripts/3ds/cgfx_banner.py`; experimental, default stays 2d). The
+  HOME Menu banner is a CGFX (CBMD, LZ11; the camera and shader are the HOME Menu's own: perspective
+  30 degrees, at (0, 1, 44.8) looking down -z, so ~40 x 24 units at z = 0). Writer: skyfloogle/pycgfx
+  (MIT Python glTF -> CGFX for banners; SPICA's Gfx writer never writes index buffers, EveryFileExplorer
+  is WinForms with one texture and no alpha), pinned commit and SHA-256 in `get_cia_tools.sh` (only
+  fetched with `N3DS_BANNER=3d`). Its converter is fed an in-memory glTF object model (no gltflib).
+  Scene: model `COMMON`; bone `name` = logo (placement baked into the vertices, Y-axis billboard,
+  z = +2.5 so it stands out with the slider up); bone `world` = the bike (17 units long, centre
+  (0, -3.9, -1)) with a looping CANM `COMMON` that turns it once in 12 s (all nine transform curves,
+  rot_y linear 0..-2pi). Following the hardware-tested ClouDS Music banner and the GBAtemp 3D-banner
+  guide: rigid meshes only (soft skinning froze the HOME Menu while Azahar drew it), `mesh_node_name`
+  set, matte materials (no specular), RGBA4 textures <= 256 (RGBA8 does not work there), CGFX <= 512 KiB
+  (checked), alpha test for the colour key. bannertool packs it (`makebanner -ci`). Status: not run
+  here (auto mode would not run the downloaded converter), so neither the CGFX output nor the
+  HOME Menu has been checked; Azahar draws banners only with the real HOME Menu (system files from a
+  console). A banner that breaks the HOME Menu freezes it when the title is highlighted: uninstall the
+  title with FBI / GodMode9.
 - Banner sound: `home_assets.py sound` takes a sample out of `data/SFX.BKF` (250 RIFF WAVs: u32 count,
   44-byte entries of name[36] + offset + size; a file starting with `r` has its 0x24-byte header, its
   8-byte data chunk header and its PCM each scrambled, byte i lowered by `((0xF8 - i) << 2) & 0xFF`;

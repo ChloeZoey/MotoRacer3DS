@@ -2,7 +2,11 @@ r"""3DS HOME Menu icon, banner and banner sound made from the player's own game 
 game is in the repository).
 
     python -I scripts/3ds/home_assets.py icon   <game dir> <out.png>    48x48 icon (the SMDH of the .3dsx / .cia)
-    python -I scripts/3ds/home_assets.py banner <game dir> <out.png>    256x128 banner (the .cia's 3D banner)
+    python -I scripts/3ds/home_assets.py banner <game dir> <out.png> [art]
+                                                     256x128 banner picture (the .cia's flat banner);
+                                                     art: bike (default: the title logo and a bike, see
+                                                     banner_scene.py; bike=<speed|ktm|ktmpkt|speedpkt>)
+                                                     or plain (the game icon on a dark band)
     python -I scripts/3ds/home_assets.py sound  <game dir> <out.wav> [sample]
                                                      a voice line of the game's announcer, as a WAV
     python -I scripts/3ds/home_assets.py sounds <game dir>              lists the samples of data/SFX.BKF
@@ -18,6 +22,8 @@ import glob
 import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))    # -I leaves the script's folder out
 
 from PIL import Image, ImageDraw
 
@@ -157,9 +163,23 @@ def main():
             f.write(hit[6]())
         print(f'banner sound: {hit[0]} {hit[1]} ({hit[5]:.2f} s, {hit[2]} Hz {hit[3]}-bit)')
         return
-    if len(sys.argv) != 4 or sys.argv[1] not in ('icon', 'banner'):
+    if len(sys.argv) in (4, 5) and sys.argv[1] == 'banner':
+        game_dir, out = sys.argv[2:4]
+        art = sys.argv[4] if len(sys.argv) == 5 and sys.argv[4] else 'bike'
+        if art != 'plain':
+            import banner_scene
+            bike = art.split('=', 1)[1] if art.startswith('bike=') else banner_scene.DEFAULT_BIKE
+            try:
+                img = banner_scene.flat_banner(banner_scene.build_scene(game_dir, bike))
+            except (banner_scene.GameDataError, OSError, ValueError, struct.error) as e:
+                print(f'home_assets: no logo / bike picture ({e}), the plain banner instead', file=sys.stderr)
+            else:
+                os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+                img.save(out, optimize=True)
+                return
+    if len(sys.argv) not in (4, 5) or sys.argv[1] not in ('icon', 'banner'):
         sys.exit(__doc__)
-    kind, game_dir, out = sys.argv[1:]
+    kind, game_dir, out = sys.argv[1:4]
     src = game_icon(game_dir)
     if src is None:
         print(f'home_assets: no game icon in {game_dir}', file=sys.stderr)

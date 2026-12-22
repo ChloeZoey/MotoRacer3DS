@@ -11,6 +11,13 @@
 # runs it in the devkitARM container.
 # Options (environment):
 #   N3DS_O3DS_MODE=64MB|80MB|96MB   Old 3DS memory mode (default 64MB, see packaging/3ds/cia.rsf)
+#   N3DS_BANNER=2d|3d               2d (default): a flat 256x128 picture (bannertool's own CGFX);
+#                                   3d (experimental, not yet tried on a console): a CGFX scene with the
+#                                   game's bike turning under the title logo (scripts/3ds/cgfx_banner.py,
+#                                   pycgfx from get_cia_tools.sh); the 2d banner when it cannot be made
+#   N3DS_BANNER_ART=bike|plain      the 2d picture: the title logo and a bike (default) or the game
+#                                   icon on a dark band; bike=<speed|ktm|ktmpkt|speedpkt> picks the bike
+#                                   (also for 3d)
 #   N3DS_BANNER_SOUND=<sample>      the banner sound: a sample of the game's data/SFX.BKF, by name or
 #                                   index (default LETSGO, the announcer's "Let's go!"; the list:
 #                                   python3 -I scripts/3ds/home_assets.py sounds <game dir>);
@@ -19,7 +26,7 @@
 #   N3DS_BANNER_AT=<seconds>        with N3DS_BANNER_SOUND=cd: where in the track it starts (default 8)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -eq 3 ] || { sed -n '2,19p' "$0" >&2; exit 2; }
+[ $# -eq 3 ] || { sed -n '2,27p' "$0" >&2; exit 2; }
 build=$1 game=$2 cia=$3
 for t in makerom bannertool ffmpeg; do
     command -v $t >/dev/null 2>&1 || { echo "error: $t not found (scripts/3ds/get_cia_tools.sh)" >&2; exit 1; }
@@ -36,9 +43,28 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$STRIP" "$elf" -o "$work/motoracer.elf"
 
-# icon and banner picture from the game's icon (scripts/3ds/home_assets.py)
+# icon from the game's icon; banner: the 3D scene or the picture (scripts/3ds/home_assets.py,
+# cgfx_banner.py, banner_scene.py), all from the player's game files
 "$PY" -I "$HERE/scripts/3ds/home_assets.py" icon "$game" "$work/icon.png"
-"$PY" -I "$HERE/scripts/3ds/home_assets.py" banner "$game" "$work/banner.png"
+art=${N3DS_BANNER_ART:-bike}
+case $art in bike|bike=*|plain) ;; *) echo "error: N3DS_BANNER_ART=$art (bike, bike=<name> or plain)" >&2; exit 2 ;; esac
+banner_args=()
+case ${N3DS_BANNER:-2d} in
+2d) ;;
+3d)
+    bike=; [[ $art == bike=* ]] && bike=${art#bike=}
+    pycgfx=${PYCGFX:-$(dirname "$(command -v bannertool)")/pycgfx}
+    if "$PY" -I "$HERE/scripts/3ds/cgfx_banner.py" "$pycgfx" "$game" "$work/banner.cgfx" "$bike"; then
+        banner_args=(-ci "$work/banner.cgfx")
+    else
+        echo "warning: no 3D banner (see above), the flat one instead" >&2
+    fi ;;
+*) echo "error: N3DS_BANNER=${N3DS_BANNER} (2d or 3d)" >&2; exit 2 ;;
+esac
+if [ ${#banner_args[@]} -eq 0 ]; then
+    "$PY" -I "$HERE/scripts/3ds/home_assets.py" banner "$game" "$work/banner.png" "$art"
+    banner_args=(-i "$work/banner.png")
+fi
 
 # banner sound: at most ~3 s (longer is cut by the HOME Menu), 16-bit PCM; mono 22.05 kHz keeps it small.
 # Default: a line of the game's announcer from data/SFX.BKF (scripts/3ds/home_assets.py sound), its
@@ -65,7 +91,7 @@ cd)
     fi ;;
 esac
 
-bannertool makebanner -i "$work/banner.png" -a "$work/banner.wav" -o "$work/banner.bnr" >/dev/null
+bannertool makebanner "${banner_args[@]}" -a "$work/banner.wav" -o "$work/banner.bnr" >/dev/null
 bannertool makesmdh -s "Moto Racer" -l "Moto Racer (1997), recompiled for the Nintendo 3DS" \
     -p "Moto Racer Recomp (from your GOG copy)" -i "$work/icon.png" -o "$work/icon.icn" >/dev/null
 mkdir -p "$(dirname "$cia")"

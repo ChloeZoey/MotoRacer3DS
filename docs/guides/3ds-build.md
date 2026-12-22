@@ -46,8 +46,9 @@ copy only `MotoRacer.3dsx`, or merge the folders without overwriting.
 
 ### Installable title (optional)
 `N3DS_CIA=1 ./setup.sh --3ds` also makes **`build/3ds-sd/cias/MotoRacer.cia`**: Moto Racer as a HOME
-Menu icon of its own, with a banner (made from your game's icon) that calls out the announcer's
-"Let's go!" from your game's sound bank when you select it.
+Menu icon of its own, with a banner (the game's title logo and a superbike, drawn from your game's
+own logo and 3D model at build time) that calls out the announcer's "Let's go!" from your game's
+sound bank when you select it.
 Install it with FBI; it still reads the game from `3ds/MotoRacer/game`, so copy that folder as well.
 On a New 3DS / New 2DS XL the installed title asks for the larger memory mode (124 MB) and the 804 MHz
 clock by itself. Its title ID is `000400000F7D4C00`; uninstall it in System Settings › Data Management.
@@ -132,6 +133,8 @@ Options (environment variables before `./setup.sh --3ds`):
 | `N3DS_MUSIC=none` | no CD music |
 | `N3DS_CIA=1` | also the installable `.cia` |
 | `N3DS_BANNER_SOUND=<sample>` | `.cia` banner sound: another announcer line of `data/SFX.BKF`, by name or number (default `LETSGO`; e.g. `GO`, `YEEHAAA`, `WELLDONE`, `TITLE`; list them with `python3 -I scripts/3ds/home_assets.py sounds <game dir>`), `cd` for a few seconds of CD track 02 (`N3DS_BANNER_TRACK=NN`, `N3DS_BANNER_AT=<s>`), `none` for silence |
+| `N3DS_BANNER_ART=<art>` | `.cia` banner picture: `bike` (default: the title logo and the superbike), `bike=ktm` (or `ktmpkt`, `speedpkt`: another bike), `plain` (the game icon on a dark band) |
+| `N3DS_BANNER=3d` | `.cia` **experimental 3D banner**, not yet tried on a console: the bike turns slowly under the title logo, with stereo depth (downloads pycgfx, pinned and checksum-verified; falls back to the flat banner when it cannot be made). If the HOME Menu freezes on the title, uninstall it from FBI or GodMode9 (Luma: hold START at boot) and build without it |
 | `N3DS_O3DS_MODE=80MB` | `.cia` on an Old 3DS: the larger memory mode (default 64MB; 80MB leaves the HOME Menu less memory, so some applets do not open over the game) |
 
 ## Troubleshooting
