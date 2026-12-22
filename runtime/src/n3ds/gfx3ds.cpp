@@ -19,6 +19,7 @@ extern "C" void C3Di_RenderQueueWaitDone(void);   // citro3d (internal, exported
 // citro3d's context (internal). citro3d 1.7.1 (the container's pinned version): C3D_Context starts with
 // its gxCmdQueue_s (source/internal.h), the queue every GX command of a frame goes to.
 extern "C" char __C3D_Context[];
+extern "C" char __start__[], __exidx_start[];   // 3dsx.ld: start of .text; end of .text + .rodata
 
 namespace n3ds_gfx {
 
@@ -113,6 +114,28 @@ uint64_t now_us() { return svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000); }
 // (citro3d's onQueueFinish: the screen swaps of a frame's transfers). The queue holds 32 entries.
 gxCmdQueue_s *gxq() { return reinterpret_cast<gxCmdQueue_s *>(__C3D_Context); }
 
+// Start-up check of those internals (after C3D_Init): the queue citro3d made has libctru's 32 entries
+// and a callback inside the program's code. If not (another citro3d / libctru than the checked ones,
+// CMakeLists.txt), nothing here touches the queue: no callback wrapper, no early submission, no queue
+// room checks, queue waits by libctru's gxCmdQueueWait only.
+bool queue_ok = false;
+void check_queue() {
+    const gxCmdQueue_s *q = gxq();
+    const uintptr_t cb = reinterpret_cast<uintptr_t>(q->callback);
+    queue_ok = q->entries && q->maxEntries == 32 && q->numEntries <= q->maxEntries &&
+               cb >= reinterpret_cast<uintptr_t>(__start__) && cb < reinterpret_cast<uintptr_t>(__exidx_start);
+    if (queue_ok && env_on("MOTORACER_3DS_NO_QUEUE_HOOKS")) {   // (dev: the fallback, as if the check failed)
+        queue_ok = false;
+        log("3ds gfx: queue hooks off (MOTORACER_3DS_NO_QUEUE_HOOKS)\n");
+    } else if (!queue_ok)
+        log("3ds gfx: citro3d's GX queue is not as expected (entries %p, max %u, callback %p, code %p..%p): "
+            "early submission and the queue hooks are off\n", static_cast<const void *>(q->entries),
+            static_cast<unsigned>(q->maxEntries), reinterpret_cast<const void *>(cb), static_cast<const void *>(__start__),
+            static_cast<const void *>(__exidx_start));
+    else
+        log("3ds gfx: citro3d's GX queue checked (32 entries, callback %p in the code)\n", reinterpret_cast<const void *>(cb));
+}
+
 // Our wrapper around citro3d's queue callback: notes which completion it ran for (cb_last = the queue's
 // lastEntry then), so a wait for the queue can also wait until citro3d's callback has run (libctru clears
 // isRunning before it calls the callback), and the time for the GPU timeline.
@@ -125,6 +148,7 @@ void queue_cb(gxCmdQueue_s *q) {
     cb_last.store(q->lastEntry, std::memory_order_release);
 }
 void hook_queue_cb() {
+    if (!queue_ok) return;
     gxCmdQueue_s *q = gxq();
     if (q->callback == queue_cb) return;
     c3d_queue_cb = q->callback;
@@ -195,7 +219,8 @@ void quad_flush();   // below: draw_quad's vertices written since the last flush
 // instructions between libctru's isRunning = false and the callback.)
 void queue_wait_idle() {
     gxCmdQueue_s *q = gxq();
-    gxCmdQueueWait(q, -1);
+    gxCmdQueueWait(q, -1);   // (libctru 2.7.0 waits on its own isRunning flag; the argument is unused)
+    if (!queue_ok) return;
     if (q->lastEntry != q->numEntries) return;   // not run (nothing to wait for)
     for (int i = 0; i < 1000 && cb_last.load(std::memory_order_acquire) != q->numEntries; i++) svcSleepThread(20000);
 }
@@ -203,6 +228,7 @@ void queue_wait_idle() {
 // swap flags must not meet a completion of this frame's earlier entries: the flags are set after its
 // transfers are queued, and a queue that finishes in between would swap before the transfer or never).
 void queue_drain_midframe() {
+    if (!queue_ok) return;
     gxCmdQueue_s *q = gxq();
     if (q->lastEntry == q->numEntries && !q_started) return;
     if (!tl_start) tl_start = svcGetSystemTick();
@@ -216,6 +242,7 @@ void queue_drain_midframe() {
 // Before queueing n more entries in a frame: C3D_FrameEnd needs 4 more (its command list, three
 // transfers); libctru panics when the 32 entries are full.
 void queue_room(uint32_t n) {
+    if (!queue_ok) return;
     gxCmdQueue_s *q = gxq();
     if (q->numEntries + n + 4 > q->maxEntries) queue_drain_midframe();
 }
@@ -394,6 +421,7 @@ void init() {
     gfxInit(ff, ff, vram_fb);
     log("3ds gfx: framebuffers %s in %s\n", fb565 ? "RGB565" : "BGR8", vram_fb ? "VRAM (MOTORACER_3DS_VRAM_FB)" : "linear memory");
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 8)) fatal("citro3d: C3D_Init failed");
+    check_queue();
     hook_queue_cb();
     tl_init();
     // RGBA8 + D24S8, as the first build that ran on hardware. RGB565 + D24 (less GPU bandwidth) went
@@ -666,6 +694,7 @@ void quad_flush() {
 int early_chunk() {
     static const int v = [] {
         const char *e = getenv("MOTORACER_3DS_EARLY");
+        if (!queue_ok) return 0;   // (check_queue: needs the queue's internals)
         if (!e && render_hang_seen) return 0;
         const int n = e ? atoi(e) : 1;
         return n <= 0 ? 0 : n == 1 ? 96 : n;
