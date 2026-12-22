@@ -620,6 +620,7 @@ void bind_vertices(Replay &r, TLVertex *v) {
 }
 
 bool race_reset = true;   // a menu frame was presented: the next race starts a new HUD layout
+bool race_reset_conv = true;   // the same for the race's stereo screen plane (race_conv)
 uint32_t race_frames = 0;   // race frames presented (MOTORACER_3DS_SHOT_RACE, dumps)
 bool last_present_race = false;   // the last presented frame was a race frame
 
@@ -1047,6 +1048,91 @@ bool flushed_since_present = false;   // the top-left target holds drawing of th
 
 void replay_job(void *arg) { replay_frame(*static_cast<Frame *>(arg)); }
 
+// Replay cameras (docs/notes/30-3ds-port.md, Stereo 3D, "Replay cameras"). The chase camera keeps the
+// player's bike ~460-600 units ahead (sz = camera z / 65536: 0.006-0.0096) and the fixed screen plane
+// 0.0045 sits just in front of it. Replays and the attract-mode demos also use trackside cameras 1000-15000
+// units from the bike: with the fixed plane everything they show lay at sz 0.01-1, i.e. in the far part of
+// the curve (measured: 7-19 px of the 20, or 5-11 px), the owner's "very flat" replay angles. When the
+// bike is farther than the chase distance, the plane moves out to min(the bike's depth, the scene's near
+// depth): conv = race conv * z / 600 (the bike keeps the depth it has in the chase view), but never past
+// the depth nearer than which 3% of the frame's 3D triangle area lies (a low camera's road in front of a
+// far bike stays out of the screen plane). The chase view, the cockpit view (z ~ 0) and a bike behind the
+// camera keep the fixed plane (the scene scan is skipped there). The bike's depth: camera [0x4dc0f8] of
+// the table 0x5161c0 (0x238 bytes; the one the bike draw loop 0x458b80 culls with), position +0x98, view
+// matrix +0x68 (row-major 3x3, column 2 = the view axis); the player's bike 0x581218 + 0x3209 *
+// [0x508834], position +0x30 (both as the last logic step left them). Smoothed in log space (time
+// constant 0.25 s); a camera cut (the bike's depth changes more than 1.6x in a frame) takes the new plane
+// at once, as the picture changes anyway. MOTORACER_3D_CONV_FOLLOW=<z> (dev; 0: the fixed plane),
+// MOTORACER_3D_CONV_LOG=1 (dev): every 10th race frame's numbers.
+float scene_near(const std::vector<Cmd> &cmds) {
+    constexpr int NB = 64;   // log buckets of sz from 2^-10 to 1
+    float area[NB] = {};
+    float total = 0.f;
+    for (const Cmd &c : cmds) {
+        if (c.kind != Cmd::Draw || c.hud) continue;
+        for (uint32_t k = 0; k + 2 < c.count; k += 3) {
+            const TLVertex &a = c.verts[c.idx[k]], &b = c.verts[c.idx[k + 1]], &d = c.verts[c.idx[k + 2]];
+            const float ar = std::fabs((b.sx - a.sx) * (d.sy - a.sy) - (d.sx - a.sx) * (b.sy - a.sy));
+            const float sz = std::min(a.sz, std::min(b.sz, d.sz));
+            if (!(ar > 0.f) || !(sz > 0.f)) continue;
+            const int bi = std::clamp(static_cast<int>((std::log2(sz) + 10.f) * (NB / 10.f)), 0, NB - 1);
+            area[bi] += ar;
+            total += ar;
+        }
+    }
+    if (total <= 0.f) return 1.f;
+    float acc = 0.f;
+    for (int bi = 0; bi < NB; bi++) {
+        acc += area[bi];
+        if (acc >= 0.03f * total) return std::exp2(static_cast<float>(bi) * (10.f / NB) - 10.f);
+    }
+    return 1.f;
+}
+
+float race_conv(const std::vector<Cmd> &cmds) {
+    static const float base = g::stereo_conv(true);
+    static const float follow = [] {
+        const char *e = getenv("MOTORACER_3D_CONV_FOLLOW");
+        return e ? static_cast<float>(atof(e)) : 600.f;
+    }();
+    static float cur = 0.f, last_z = 0.f;
+    static uint64_t last_ms = 0;
+    if (follow <= 0.f) return base;
+    const uint32_t cam = 0x5161c0 + (RD32(0x4dc0f8) & 15) * 0x238u;
+    const uint32_t player = RD32(0x508834);
+    if (player > 40) return base;
+    const uint32_t bike = 0x581218 + 0x3209u * player;
+    const float dx = RDF32(bike + 0x30) - RDF32(cam + 0x98), dy = RDF32(bike + 0x34) - RDF32(cam + 0x9c),
+                dz = RDF32(bike + 0x38) - RDF32(cam + 0xa0);
+    float z = RDF32(cam + 0x70) * dx + RDF32(cam + 0x7c) * dy + RDF32(cam + 0x88) * dz;
+    if (!std::isfinite(z)) z = 0.f;
+    float target = base * std::clamp(z / follow, 1.f, 40.f);
+    float near = 0.f;
+    uint64_t near_us = 0;
+    if (target > base) {
+        const uint64_t t0 = svcGetSystemTick();
+        near = scene_near(cmds);
+        near_us = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
+        target = std::max(base, std::min(target, near));
+    }
+    const uint64_t now = SDL_GetTicks();
+    const bool cut = race_reset_conv || cur <= 0.f || last_z <= 0.f || z <= 0.f || z > 1.6f * last_z || z * 1.6f < last_z;
+    if (cut) {
+        cur = target;
+    } else {
+        const float dt = static_cast<float>(std::min<uint64_t>(now - last_ms, 100)) * 0.001f;
+        cur = std::exp(std::log(cur) + (std::log(target) - std::log(cur)) * (1.f - std::exp(-dt / 0.25f)));
+    }
+    race_reset_conv = false;
+    last_z = z;
+    last_ms = now;
+    static const bool trace = getenv("MOTORACER_3D_CONV_LOG") != nullptr;
+    if (trace && race_frames % 10 == 0)
+        log("3ds stereo: race frame %u bike z %.0f, scene near %.4f (%llu us) -> conv %.4f (target %.4f%s)\n", race_frames, z, near,
+            (unsigned long long)near_us, cur, target, cut ? ", cut" : "");
+    return cur;
+}
+
 // Hands the recorded commands to the replay: posted to the render thread when presenting with one,
 // else replayed here (after the render thread, if any, is idle).
 void render(bool present, bool race) {
@@ -1101,7 +1187,7 @@ void render(bool present, bool race) {
     // backdrop depth, the page's buttons / cards in front of them, 3D models (the bike page's rider, the
     // shards of a page transition) by a fixed curve, never behind the pictures. Before the first CPU-drawn
     // menu frame (the intro's 3D scenes) the models keep the scene curve.
-    f->conv = g::stereo_conv(race);
+    f->conv = race && present ? race_conv(f->cmds) : g::stereo_conv(race);
     f->gamma = g::stereo_gamma();
     f->flat = g::stereo_flat_depth();
     f->rmin = 0.f;
@@ -1409,7 +1495,7 @@ bool present_flip(Surface *back) {
         return false;
     }
     if (cpu_dirty) record_upload();
-    race_reset = true;
+    race_reset = race_reset_conv = true;
     render(true, false);
     frame_used = false;
     host::count_frame();
@@ -1432,7 +1518,7 @@ bool present_blt(Surface *src, Surface *, int32_t, int32_t, uint32_t, uint32_t) 
 
 // The game set up a new race (game_hooks.cpp, 0x410120): its HUD layout starts over (also after a restart
 // that shows no menu frame in between).
-void new_race() { race_reset = true; }
+void new_race() { race_reset = race_reset_conv = true; }
 
 }  // namespace dx::gpu
 
