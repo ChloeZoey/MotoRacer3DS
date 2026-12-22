@@ -38,6 +38,7 @@ for kv in "$@"; do printf '%s\n' "$kv" >> "$SD/env.txt"; done
 # killed QA runs); the game finds its folder by a fixed path, not by the program's name
 APP=$SD/qa-run.3dsx
 cp "$X" "$APP"
+echo "$(sha256sum "$X" | cut -c1-12) $(date -r "$X" "+%F %T") $X" > "$OUT.build"   # which build this run used
 
 backup=""
 BAK=$HOME/.cache/folio-test/motoracer-qa-qt-config.bak

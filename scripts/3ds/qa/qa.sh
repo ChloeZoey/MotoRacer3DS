@@ -164,6 +164,18 @@ s_stereo_checks() {
     $CK note M3 MANUAL "bike page rider / transitions: $OUT/$tag.shots (QA visual review; console look)"
     $CK note E3 MANUAL "replay camera stereo: replay frames in $OUT/$tag.shots (QA visual review; console look)"
 }
+s_throttle() {   # s_throttle A|ZR: the same 1-lap warp race as s_race, throttle held on the pad (not the keyboard)
+    local b=$1 tag=throttle_$1
+    QA_UNTIL='speedometer: hidden by the game' QA_AFTER=3 run "$tag" 200 MOTORACER_INPUT_LOG=1 MOTORACER_REPLAY_LOG=1 \
+        MOTORACER_WARP=12 MOTORACER_LAPS=1 MOTORACER_GPU_STATS=1 \
+        "MOTORACER_AUTOKEYS=$SOLO_RACE" "MOTORACER_FAKE_HID=35000 +$b 45000 -$b" \
+        "MOTORACER_3DS_SHOT_RACE=60 300 600 900" "MOTORACER_3DS_SHOT=$(seq -s' ' 60000 5000 200000)"
+    hangcheck "$tag"
+    # keyboard UP (s_race): race end at about step 330-380
+    $CK finish R8 "$(L "$tag")" 450
+    $CK log R8 "$(L "$tag")" --want "fake HID \+$b" "${COMMON_FORBID[@]}"
+}
+
 s_stereo() {
     RACE_SHOTS="$(seq -s' ' 36000 1500 80000) $(seq -s' ' 130000 4000 330000)" \
         s_race stereo MOTORACER_3D_FORCE=1 MOTORACER_3DS_GARBAGE=1
@@ -214,6 +226,19 @@ s_link_uds() {   # two emulators in a private room (scripts/3ds/link_test.sh of 
     [ "${QA_CHECK_ONLY:-}" = 1 ] || bash "$HERE/scripts/3ds/link_test.sh" "$X" "$OUT/link_uds" 230 > "$OUT/link_uds.txt" 2>&1
     $CK log L5 "$OUT/link_uds.host.log" --want 'DirectPlay: Open \(create' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
     $CK log L5 "$OUT/link_uds.join.log" --want 'DirectPlay: Open \(join\) -> ok' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+}
+
+s_uds_mock() {   # desktop loopback of link_uds.cpp + session.cpp on a mock UDS layer (no emulator)
+    [ "${QA_CHECK_ONLY:-}" = 1 ] || OUT="$OUT/uds_mock" timeout 300 "$HERE/scripts/3ds/uds_mock/run.sh" > "$OUT/uds_mock.txt" 2>&1
+    local f=$OUT/uds_mock.txt bad=""
+    for sc in clean kill radio hostradio hostkill; do
+        grep -q "^== $sc" "$f" || bad="$bad $sc:missing"
+    done
+    grep -q 'did not stop' "$f" && bad="$bad did-not-stop"
+    grep 'RESULT' "$f" | grep -vq '(0 out of order)' && bad="$bad out-of-order"
+    [ "$(grep -c 'told it is the host' "$f")" -ge 3 ] || bad="$bad no-host-migration"
+    $CK note L7 "$([ -z "$bad" ] && echo PASS || echo FAIL)" \
+        "uds_mock: $(grep -c RESULT "$f") RESULT lines, 5 scenarios${bad:+, problems:$bad} ($f)"
 }
 
 s_timeout() {   # no throttle: the time runs out (blinking time), CONTINUE YES, out again, NO -> GAME OVER
@@ -293,10 +318,12 @@ s_report() {
 
 for s in "$@"; do
     case $s in
-    all) for t in build cia cia3d menus name_kbd practice link link_uds timeout race stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
+    all) for t in build cia cia3d menus name_kbd practice link link_uds uds_mock timeout race throttle_A throttle_ZR stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
     tracks) for n in 0 1 2 3 4 5 6 7 8 9; do s_track "$n"; done ;;
     track_*) s_track "${s#track_}" ;;
     cia3d) s_cia 3d ;;
+    throttle_A) s_throttle A ;;
+    throttle_ZR) s_throttle ZR ;;
     report) s_report ;;
     *) "s_$s" ;;
     esac

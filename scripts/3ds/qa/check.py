@@ -13,6 +13,7 @@ QA_RESULTS=<file>, appends a JSON record {id, status, detail, evidence} for the 
   check.py mapfit <id> <bot.png>...                                     track map clear of the HUD boxes
   check.py fps <id> <log> <min median fps>                              race-window fps per track (Azahar)
   check.py navskip <id> <log> <page> [items that must be hidden]       D-pad skips hidden menu rows
+  check.py finish <id> <log> <max steps>                               race end reached within N steps
   check.py audio <id> <log> <max dry>                                   audio channels ran dry / DSP drops
   check.py dispseries <id> <x0,y0,x1,y1> <lo> <hi> <topl.png>...       eye disparity of a box over shots
   check.py stable <id> <x0,y0,x1,y1> <png>...                           a box identical in every shot
@@ -517,6 +518,20 @@ def c_audio(cid, path, max_dry):
     return record(cid, ok, f'{os.path.basename(path)}: {n} channel reports, ran dry {dry} times (max {max_dry}), '
                            f'DSP dropped {dropped} frames, worst wake-up {worst_wake:.1f} ms', [path])
 
+
+def c_finish(cid, path, max_steps):
+    """the race (MOTORACER_LAPS=1, warp) ends within max_steps fixed steps: throttle works"""
+    nrace, fin = 0, None
+    for line in open(path, errors='replace'):
+        if 'speedometer: hidden by the game' in line and fin is None:
+            fin = nrace
+        m = re.match(r'RP 0 n (\d+) ', line)
+        if m:
+            nrace = max(nrace, int(m.group(1)))
+    ok = fin is not None and fin <= int(max_steps)
+    return record(cid, ok, f'{os.path.basename(path)}: race end at step {fin} (want <= {max_steps}; '
+                           f'{nrace} race steps logged)', [path])
+
 def main(a):
     cmd = a[0]
     if cmd == 'log': c_log(a[1], a[2], a[3:])
@@ -529,6 +544,7 @@ def main(a):
     elif cmd == 'differ': c_same(a[1], a[2], a[3], a[4] if len(a) > 4 else None, False)
     elif cmd == 'fps': c_fps(a[1], a[2], a[3])
     elif cmd == 'navskip': c_navskip(a[1], a[2], a[3], a[4] if len(a) > 4 else '')
+    elif cmd == 'finish': c_finish(a[1], a[2], a[3])
     elif cmd == 'audio': c_audio(a[1], a[2], a[3])
     elif cmd == 'dispseries': c_dispseries(a[1], a[2], a[3], a[4], a[5:])
     elif cmd == 'stable': c_stable(a[1], a[2], a[3:])

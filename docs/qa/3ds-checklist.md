@@ -81,6 +81,7 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 | R5 | LOD of other bikers looks right | manual (+ auto:race shots) | no bikes popping / wrong model at distance |
 | R6 | Rear view on Y | auto:race (`+Y` ... `-Y`) | `controller: rear view on` / `off` logged; shot while held differs from before |
 | R7 | Pause menu whole on the top screen, never on the bottom while it opens / closes | auto:pause | bottom-screen shots during open / closing contain no pause glyphs (HUD trace: no 8x9 glyph groups on bottom) |
+| R8 | Throttle on the pad: A and ZR held make the bike race (1-lap warp race ends as with the keyboard) | auto:throttle_A, throttle_ZR | race end within 450 fixed steps (keyboard: ~330-380) |
 
 ## Bottom-screen HUD
 | ID | Check | How | Expected |
@@ -110,8 +111,9 @@ Two-emulator UDS and console checks are owned by the Play Link transport work; u
 | L2 | Refresh / search button on the session page | auto:link (MENU_DUMP item list + shot) | a refresh item exists and A on it rescans |
 | L3 | Host a game (New game -> lobby) | auto:link | lobby reached, no windowed switch (`flags 11` stays) |
 | L4 | Two desktop instances over UDP race each other | manual / desktop script (31-link-multiplayer.md) | both reach the race |
-| L5 | Two emulators over UDS | auto:link_uds if `scripts/3ds/link_test.sh` exists, else manual | join, lobby, race |
+| L5 | Two emulators over UDS | auto:link_uds (`scripts/3ds/link_test.sh`: two Azahar instances in a private room) | host `Open (create`, join `Open (join) -> ok`, both reach `first Blt present (race)` |
 | L6 | Two consoles | manual | join, lobby chat, race |
+| L7 | Link transport on a mock UDS layer (client leaves / dies / radio off, host radio off / dies) | auto:uds_mock (`scripts/3ds/uds_mock/run.sh`, desktop) | all 5 scenarios run, RESULT lines with 0 out of order, the client is told it is the host when the host goes |
 
 ## Exit, stability, stereo, performance
 | ID | Check | How | Expected |
