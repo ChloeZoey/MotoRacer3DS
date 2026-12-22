@@ -17,9 +17,13 @@ struct Snap {
     uint32_t dots_n = 0;                         // indices into dot_indices()
 };
 
+// A HUD group's box on the bottom screen (pixels).
+struct Rect { float x0, y0, x1, y1; };
+
 // Game thread, race frames only, before the frame's arena is flushed: reads the track and the riders
-// from guest memory and fills `s` (empty when off or when the data is not there).
-void snapshot(Snap &s);
+// from guest memory and fills `s` (empty when off or when the data is not there). `hud`: the boxes of the
+// HUD groups as placed on the bottom screen this frame; the map is fitted into the space they leave.
+void snapshot(Snap &s, const Rect *hud, int nhud);
 // Replaying thread, on the bottom target after its background, before the HUD.
 void draw(const Snap &s);
 

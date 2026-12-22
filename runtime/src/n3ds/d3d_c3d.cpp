@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -695,10 +696,12 @@ void bind_vertices(Replay &r, TLVertex *v) {
 }
 
 bool race_reset = true;   // a menu frame was presented: the next race starts a new HUD layout
+bool race_reset_conv = true;   // the same for the race's stereo screen plane (race_conv)
 uint32_t race_frames = 0;   // race frames presented (MOTORACER_3DS_SHOT_RACE, dumps)
 bool last_present_race = false;   // the last presented frame was a race frame
 
 std::vector<Place> elem_place;
+std::vector<n3ds_map::Rect> hud_rects;   // the HUD groups' boxes as placed on the bottom screen (the track map avoids them)
 
 enum class Pass { Top, Bottom };
 
@@ -856,8 +859,12 @@ void hud_layout() {
     static bool sticky_used[6];
     static std::vector<const TexData *> gauge_tex;   // the textures the gauges' sprites used this race
     static std::vector<const TexData *> group_tex[6];   // the textures each group's sprites used this race
+    struct Quad { Box b; float u, v; const TexData *t; };   // a sprite quad: where, and which texels
+    static std::vector<Quad> prev_quads;   // the previous race frame's sprite quads and elements (motion)
+    static std::vector<Box> prev_elems;
     if (race_reset || g::cpu_frame_presented) {
         race_reset = g::cpu_frame_presented = false;
+        prev_quads.clear(), prev_elems.clear();
         for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false, group_tex[k].clear();
         gauge_tex.clear();
     }
@@ -882,12 +889,58 @@ void hud_layout() {
     // needle). A rule for every group (dfefdff) also pulled the pause menu's text, in the same font as the
     // corner texts, into groups 0 / 3: the menu split between the screens (owner, hardware).
     constexpr int GAUGES = 5;
+    // Elements on the move stay on the top screen (owner: menu elements "on the bottom screen moving away
+    // at the start of the race"). At a race start the game slides its two information lines (8x8 font, y
+    // 206 / 230) out to the left at ~10 px a frame; once past the left third they were taken for a
+    // corner element (group 2) and slid across the bottom screen for ~12 frames, and they also grew group
+    // 2's box (the track map then shrank). The HUD's own text never moves: digits change in place, so most
+    // of an element's glyph quads are where they were in the previous frame, showing the same glyph. An
+    // element that overlaps one of the previous frame but has fewer than half of its sprite quads equal to
+    // one of the previous frame (place, texture and texel coordinates: the sliding lines move 7-11 px a
+    // frame with 8-px glyphs, so places alone often coincide) is on the move — unless it lies inside a
+    // group's box from before (the gauges' moving parts).
+    std::vector<Quad> cur_quads;
+    std::vector<Box> cur_elems;
+    std::vector<int> moving(n, -1);   // by root: -1 unknown, 0 still, 1 moving
+    auto same = [](const Box &a, const Box &b) {
+        return std::fabs(a.x0 - b.x0) <= 0.5f && std::fabs(a.y0 - b.y0) <= 0.5f && std::fabs(a.x1 - b.x1) <= 0.5f &&
+               std::fabs(a.y1 - b.y1) <= 0.5f;
+    };
+    for (size_t r = 0; r < n; r++) {
+        if (root(r) != r || box[r].x1 < box[r].x0) continue;
+        const Box &b = box[r];
+        cur_elems.push_back(b);
+        bool inside = false;
+        for (int k = 0; k < 6 && !inside; k++)
+            inside = sticky_used[k] && b.x0 >= sticky[k].x0 - 1 && b.x1 <= sticky[k].x1 + 1 && b.y0 >= sticky[k].y0 - 1 &&
+                     b.y1 <= sticky[k].y1 + 1;
+        bool existed = false;
+        for (const Box &o : prev_elems) existed |= b.x0 < o.x1 && o.x0 < b.x1 && b.y0 < o.y1 && o.y0 < b.y1;
+        if (inside || !existed) { moving[r] = 0; continue; }
+        int quads = 0, kept = 0;
+        for (size_t i = 0; i < n; i++) {
+            const Cmd &c = cmds[hud[i]];
+            if (!c.screen || root(i) != r) continue;
+            const Box q{c.x0, c.y0, c.x1, c.y1};
+            const TLVertex &v0 = c.verts[c.idx[0]];
+            quads++;
+            for (const Quad &o : prev_quads)
+                if (o.t == c.tex && o.u == v0.tu && o.v == v0.tv && same(q, o.b)) { kept++; break; }
+        }
+        moving[r] = quads > 0 && 2 * kept < quads ? 1 : 0;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (const Cmd &c = cmds[hud[i]]; c.screen)
+            cur_quads.push_back({{c.x0, c.y0, c.x1, c.y1}, c.verts[c.idx[0]].tu, c.verts[c.idx[0]].tv, c.tex});
+    prev_quads.swap(cur_quads);
+    prev_elems.swap(cur_elems);
     std::vector<int> group_of(n, -1);
     for (size_t i = 0; i < n; i++) {
         if (!member[i]) continue;
         const Cmd &c = cmds[hud[i]];
         const Box &b = box[root(i)];
         int gi = -1;
+        if (moving[root(i)] == 1) continue;   // on the move: top screen
         const bool too_big = b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f;   // fades, backdrops, the race-end place
         const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
         if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
@@ -1003,6 +1056,8 @@ void hud_layout() {
         elem_place.push_back(groups[gi].p);
         groups[gi].p.s = -static_cast<float>(elem_place.size() - 1) - 1.f;   // remember the index (negative)
     }
+    hud_rects.clear();
+    for (const Box &b : placed) hud_rects.push_back({b.x0, b.y0, b.x1, b.y1});
     for (size_t i = 0; i < n; i++) {
         if (group_of[i] < 0) continue;
         Cmd &c = cmds[hud[i]];
@@ -1125,6 +1180,91 @@ bool flushed_since_present = false;   // the top-left target holds drawing of th
 
 void replay_job(void *arg) { replay_frame(*static_cast<Frame *>(arg)); }
 
+// Replay cameras (docs/notes/30-3ds-port.md, Stereo 3D, "Replay cameras"). The chase camera keeps the
+// player's bike ~460-600 units ahead (sz = camera z / 65536: 0.006-0.0096) and the fixed screen plane
+// 0.0045 sits just in front of it. Replays and the attract-mode demos also use trackside cameras 1000-15000
+// units from the bike: with the fixed plane everything they show lay at sz 0.01-1, i.e. in the far part of
+// the curve (measured: 7-19 px of the 20, or 5-11 px), the owner's "very flat" replay angles. When the
+// bike is farther than the chase distance, the plane moves out to min(the bike's depth, the scene's near
+// depth): conv = race conv * z / 600 (the bike keeps the depth it has in the chase view), but never past
+// the depth nearer than which 3% of the frame's 3D triangle area lies (a low camera's road in front of a
+// far bike stays out of the screen plane). The chase view, the cockpit view (z ~ 0) and a bike behind the
+// camera keep the fixed plane (the scene scan is skipped there). The bike's depth: camera [0x4dc0f8] of
+// the table 0x5161c0 (0x238 bytes; the one the bike draw loop 0x458b80 culls with), position +0x98, view
+// matrix +0x68 (row-major 3x3, column 2 = the view axis); the player's bike 0x581218 + 0x3209 *
+// [0x508834], position +0x30 (both as the last logic step left them). Smoothed in log space (time
+// constant 0.25 s); a camera cut (the bike's depth changes more than 1.6x in a frame) takes the new plane
+// at once, as the picture changes anyway. MOTORACER_3D_CONV_FOLLOW=<z> (dev; 0: the fixed plane),
+// MOTORACER_3D_CONV_LOG=1 (dev): every 10th race frame's numbers.
+float scene_near(const std::vector<Cmd> &cmds) {
+    constexpr int NB = 64;   // log buckets of sz from 2^-10 to 1
+    float area[NB] = {};
+    float total = 0.f;
+    for (const Cmd &c : cmds) {
+        if (c.kind != Cmd::Draw || c.hud) continue;
+        for (uint32_t k = 0; k + 2 < c.count; k += 3) {
+            const TLVertex &a = c.verts[c.idx[k]], &b = c.verts[c.idx[k + 1]], &d = c.verts[c.idx[k + 2]];
+            const float ar = std::fabs((b.sx - a.sx) * (d.sy - a.sy) - (d.sx - a.sx) * (b.sy - a.sy));
+            const float sz = std::min(a.sz, std::min(b.sz, d.sz));
+            if (!(ar > 0.f) || !(sz > 0.f)) continue;
+            const int bi = std::clamp(static_cast<int>((std::log2(sz) + 10.f) * (NB / 10.f)), 0, NB - 1);
+            area[bi] += ar;
+            total += ar;
+        }
+    }
+    if (total <= 0.f) return 1.f;
+    float acc = 0.f;
+    for (int bi = 0; bi < NB; bi++) {
+        acc += area[bi];
+        if (acc >= 0.03f * total) return std::exp2(static_cast<float>(bi) * (10.f / NB) - 10.f);
+    }
+    return 1.f;
+}
+
+float race_conv(const std::vector<Cmd> &cmds) {
+    static const float base = g::stereo_conv(true);
+    static const float follow = [] {
+        const char *e = getenv("MOTORACER_3D_CONV_FOLLOW");
+        return e ? static_cast<float>(atof(e)) : 600.f;
+    }();
+    static float cur = 0.f, last_z = 0.f;
+    static uint64_t last_ms = 0;
+    if (follow <= 0.f) return base;
+    const uint32_t cam = 0x5161c0 + (RD32(0x4dc0f8) & 15) * 0x238u;
+    const uint32_t player = RD32(0x508834);
+    if (player > 40) return base;
+    const uint32_t bike = 0x581218 + 0x3209u * player;
+    const float dx = RDF32(bike + 0x30) - RDF32(cam + 0x98), dy = RDF32(bike + 0x34) - RDF32(cam + 0x9c),
+                dz = RDF32(bike + 0x38) - RDF32(cam + 0xa0);
+    float z = RDF32(cam + 0x70) * dx + RDF32(cam + 0x7c) * dy + RDF32(cam + 0x88) * dz;
+    if (!std::isfinite(z)) z = 0.f;
+    float target = base * std::clamp(z / follow, 1.f, 40.f);
+    float near = 0.f;
+    uint64_t near_us = 0;
+    if (target > base) {
+        const uint64_t t0 = svcGetSystemTick();
+        near = scene_near(cmds);
+        near_us = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
+        target = std::max(base, std::min(target, near));
+    }
+    const uint64_t now = SDL_GetTicks();
+    const bool cut = race_reset_conv || cur <= 0.f || last_z <= 0.f || z <= 0.f || z > 1.6f * last_z || z * 1.6f < last_z;
+    if (cut) {
+        cur = target;
+    } else {
+        const float dt = static_cast<float>(std::min<uint64_t>(now - last_ms, 100)) * 0.001f;
+        cur = std::exp(std::log(cur) + (std::log(target) - std::log(cur)) * (1.f - std::exp(-dt / 0.25f)));
+    }
+    race_reset_conv = false;
+    last_z = z;
+    last_ms = now;
+    static const bool trace = getenv("MOTORACER_3D_CONV_LOG") != nullptr;
+    if (trace && race_frames % 10 == 0)
+        log("3ds stereo: race frame %u bike z %.0f, scene near %.4f (%llu us) -> conv %.4f (target %.4f%s)\n", race_frames, z, near,
+            (unsigned long long)near_us, cur, target, cut ? ", cut" : "");
+    return cur;
+}
+
 // Hands the recorded commands to the replay: posted to the render thread when presenting with one,
 // else replayed here (after the render thread, if any, is idle).
 void render(bool present, bool race) {
@@ -1151,6 +1291,21 @@ void render(bool present, bool race) {
         }();
         for (uint32_t n : shots)
             if (n == race_frames) g::request_shot(1000000 + n);
+    }
+    // MOTORACER_3DS_SHOT_PAGE=<page> <first> <every> <count> (dev): screenshots of a menu page's presented
+    // frames (shot_<2000000 + i>_*): the <first>-th frame shown on that page, then every <every>-th
+    if (present && !race) {
+        static long sp[4] = {-1, 0, 1, 0};
+        static bool sp_read = false;
+        if (!sp_read) {
+            sp_read = true;
+            if (const char *e = getenv("MOTORACER_3DS_SHOT_PAGE")) sscanf(e, "%ld %ld %ld %ld", &sp[0], &sp[1], &sp[2], &sp[3]);
+        }
+        static long seen = 0, taken = 0;
+        if (sp[0] >= 0 && game::menu_page() == sp[0] && taken < sp[3]) {
+            if (seen >= sp[1] && (seen - sp[1]) % std::max(sp[2], 1L) == 0) g::request_shot(static_cast<uint32_t>(2000000 + taken++));
+            seen++;
+        }
     }
     const float sl = g::slider();   // stereo everywhere: races, intro, menus
     const bool async = present && g::async();
@@ -1179,7 +1334,7 @@ void render(bool present, bool race) {
     // backdrop depth, the page's buttons / cards in front of them, 3D models (the bike page's rider, the
     // shards of a page transition) by a fixed curve, never behind the pictures. Before the first CPU-drawn
     // menu frame (the intro's 3D scenes) the models keep the scene curve.
-    f->conv = g::stereo_conv(race);
+    f->conv = race && present ? race_conv(f->cmds) : g::stereo_conv(race);
     f->gamma = g::stereo_gamma();
     f->flat = g::stereo_flat_depth();
     f->rmin = 0.f;
@@ -1202,7 +1357,7 @@ void render(bool present, bool race) {
     }
     // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
-    if (present && race) n3ds_map::snapshot(f->map);   // its dots go into the arena flushed below
+    if (present && race) n3ds_map::snapshot(f->map, hud_rects.data(), static_cast<int>(hud_rects.size()));   // its dots go into the arena flushed below
     else f->map = n3ds_map::Snap{};
     f->ticket = g::issue();
     f->uploads.swap(vram_pending);
@@ -1420,10 +1575,14 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     if (!hud && !shadow_zwrite && s.blend && s.src == 6 && s.dst == 6) s.zwrite = 0;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
     if (c.screen && c.tex && !s.mag) snap_sprite_texels(c);
-    // menus (the last presented frame was not a race's): a draw spanning most of the picture is a page as
-    // a 3D mesh (the page transitions shatter the old page towards the viewer); its depth curve has the
-    // page at rest on the backdrop's depth, whatever the models of that page use (gfx3ds.cpp)
-    if (!hud && !last_present_race && ntri >= 8) {
+    // menus (the last presented frame was not a race's): a textured draw spanning most of the picture is a
+    // page as a 3D mesh (the page transitions shatter the old page, its picture as the texture, towards the
+    // viewer); its depth curve has the page at rest on the backdrop's depth, whatever the models of that
+    // page use (gfx3ds.cpp). Untextured: never a page. The ENTER YOUR NAME letters are one untextured draw
+    // of 0..598 x 102..456 at rest; as they turn its height crossed 3/4 of the picture (360) every ~15
+    // frames, and the letters jumped between their own depth (0-2 px) and the backdrop's (8 px) — the
+    // owner's letters "shaking" in 3D (Azahar exact shots: 11 of 40 frames at 8 px before, none after).
+    if (!hud && !last_present_race && ntri >= 8 && c.tex) {
         float a0 = 1e9f, a1 = -1e9f, b0 = 1e9f, b1 = -1e9f;
         for (uint32_t t = 0; t < 3 * ntri; t++) {
             const TLVertex &v = vb[idx[t]];
@@ -1496,7 +1655,7 @@ bool present_flip(Surface *back) {
         return false;
     }
     if (cpu_dirty) record_upload();
-    race_reset = true;
+    race_reset = race_reset_conv = true;
     render(true, false);
     frame_used = false;
     host::count_frame();
@@ -1519,7 +1678,7 @@ bool present_blt(Surface *src, Surface *, int32_t, int32_t, uint32_t, uint32_t) 
 
 // The game set up a new race (game_hooks.cpp, 0x410120): its HUD layout starts over (also after a restart
 // that shows no menu frame in between).
-void new_race() { race_reset = true; }
+void new_race() { race_reset = race_reset_conv = true; }
 
 }  // namespace dx::gpu
 
