@@ -444,6 +444,20 @@ extern "C" void game_hook_input_loaded(void) {
         WR32(INPUT_DEVICE, 2);
         log("pad-only host: CONTROLLER set to JOYSTICK\n");
     }
+#ifdef __3DS__
+    // WAVE OUTPUT is not offered on the 3DS (the Options row is hidden, recomp_menu.cpp): the sound output's
+    // format, read just before from CONFIG.BPT ("Wave16Bits" 0x4db670, "Stereo" 0x503530, "ReplayRate"
+    // 0x504568), is put back to 16 bits, stereo, 22050 Hz (the rate the 3DS mixer runs at, dsound.cpp)
+    // whatever a copied or older CONFIG.BPT says; 8 bits would load the game's 8-bit sound set.
+    constexpr uint32_t WAVE16 = 0x4db670, STEREO = 0x503530, RATE = 0x504568;
+    if (RD32(WAVE16) != 1 || RD32(STEREO) != 1 || RD32(RATE) != 22050) {
+        log("sound: wave output %u bits / %s / %u Hz in the options -> 16 bits / stereo / 22050 Hz\n", RD32(WAVE16) ? 16 : 8,
+            RD32(STEREO) ? "stereo" : "mono", RD32(RATE));
+        WR32(WAVE16, 1);
+        WR32(STEREO, 1);
+        WR32(RATE, 22050);
+    }
+#endif
 }
 
 extern "C" void game_hook_screen_mode_loaded(void) {

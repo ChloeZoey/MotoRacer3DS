@@ -242,9 +242,11 @@ extern "C" int game_hook_options_action(void) {
 }
 
 // ---------- 3DS: options the console must not change ----------
-// The game's Options rows that would break or degrade the 3DS picture are not shown: D3D (item 5; OFF
-// is the game's software renderer, never meant for the 3DS backend), SCREEN MODE and 16/9 MODE (items
-// 9, 10; the 3DS mode is the top screen's 400x240 band, forced at the options load: game_hooks.cpp).
+// The game's Options rows that would break or degrade the 3DS picture or sound are not shown: D3D (item
+// 5; OFF is the game's software renderer, never meant for the 3DS backend), SCREEN MODE and 16/9 MODE
+// (items 9, 10; the 3DS mode is the top screen's 400x240 band, forced at the options load:
+// game_hooks.cpp), WAVE OUTPUT (item 11: 8 / 16 bits and 11 / 22 kHz, which reopen the sound output;
+// the 3DS mixes at 22050 Hz itself, the options load forces 16 bits stereo 22050 Hz).
 // Their code is skipped (no label, no value), and each still registers an empty item off the page so
 // the game's item numbers (its dispatch and nav masks) stay the same; the up / down links then step
 // over them (game_hook_options_rows_done). The rows below keep their places (a blank line each).
@@ -256,7 +258,7 @@ extern "C" int game_hook_options_action(void) {
 #ifdef __3DS__
 namespace {
 constexpr uint32_t CONTROLLER_ITEM = 1, CONFIG_ITEM = 2;
-constexpr uint32_t HIDDEN_ROWS[] = {CONTROLLER_ITEM, 5, 9, 10};
+constexpr uint32_t HIDDEN_ROWS[] = {CONTROLLER_ITEM, 5, 9, 10, 11};
 bool hidden_item(uint32_t i) {
     for (uint32_t h : HIDDEN_ROWS) if (h == i) return true;
     return false;
@@ -275,7 +277,7 @@ extern "C" int game_hook_options_hide_row(void) {
     if (page_open) return 0;   // (the Recomp page skips the game's rows itself)
     if (!text_mem) text_mem = heap_alloc(SLOT * 64, true);
     const uint32_t menu = RD32(MENU);
-    const uint32_t first = RD32(menu + 0x40), n = first == 5 ? 1 : 2;   // D3D, or SCREEN MODE + 16/9 MODE
+    const uint32_t first = RD32(menu + 0x40), n = first == 9 ? 2 : 1;   // SCREEN MODE + 16/9 MODE, or D3D / WAVE OUTPUT
     uint32_t saved[7] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp};
     for (uint32_t i = 0; i < n; i++) add_placeholder(menu);
     R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];

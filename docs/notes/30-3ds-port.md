@@ -487,7 +487,14 @@ Owner: hide graphical options the user should not touch on this hardware. Remove
   item numbers the game's code uses stay the same; `game_hook_options_rows_done` (0x44448f) links up /
   down around them and moves the cursor off one. The rows leave blank lines (the game places rows by
   fixed y). Kept: difficulty, controller (+ config), detail levels, opponents, voices / sounds / music,
-  wave output, volumes, sessions refresh rate, the Recomp / Data disk / Accept buttons.
+  volumes, sessions refresh rate, the Recomp / Data disk / Accept buttons.
+- Game Options page, 2026-12-22 (owner: "wave output settings should be hidden"): **WAVE OUTPUT** (item
+  11, "16 bits / 22 KHz / stereo"; Enter cycles 8 / 16 bits and 11 / 22 kHz through 0x409570, which
+  reopens the primary buffer, and 8 bits loads the game's 8-bit sound set). Same mechanism: jump hook
+  0x443cea -> 0x443e0a (`game_hook_options_hide_row`, one placeholder). Forced at the options load
+  (`game_hook_input_loaded`, after CONFIG.BPT's "Wave16Bits" 0x4db670, "Stereo" 0x503530, "ReplayRate"
+  0x504568 are read): 16 bits, stereo, 22050 Hz (the 3DS mixer's rate), logged once when a saved value
+  differed (`sound: wave output ... -> 16 bits / stereo / 22050 Hz`).
 - Recomp page: FRAME RATE, VSYNC (the 3DS's own pacing), SCALING FILTER, HUD SCALE, WIDESCREEN CROP
   (the desktop renderer's only), and DRAW DISTANCE (2026-12-19, second pass): the compact guest layout
   keeps the game's transformed-vertex pool at its original 8000 vertices (0x6d20d8, no limit check,

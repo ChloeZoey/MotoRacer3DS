@@ -320,6 +320,8 @@ GAME_JUMP_HOOKS = {
     # 10: the 3DS mode is the top screen's) -> the WAVE OUTPUT row
     0x443642: ("game_hook_options_hide_row", 0x44377C),
     0x443A9B: ("game_hook_options_hide_row", 0x443CEA),
+    # WAVE OUTPUT (item 11: 8 / 16 bits, 11 / 22 kHz; the 3DS mixes at 22050 Hz itself) -> the next row
+    0x443CEA: ("game_hook_options_hide_row", 0x443E0A),
     # 3DS: the CONTROLLER value (item 1, KEYBOARD / JOYPAD / JOYSTICK, cycled by Enter) -> "3DS" as plain
     # text and an off-page placeholder item; the config button (item 2) keeps its place
     0x4433EB: ("game_hook_options_controller_value", 0x443497),
