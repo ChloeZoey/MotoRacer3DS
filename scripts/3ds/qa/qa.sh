@@ -114,6 +114,7 @@ s_demos() {
     run demos 430 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 "MOTORACER_3DS_SHOT=$(seq -s' ' 40000 6000 430000)"
     hangcheck demos
     local l; l=$(L demos)
+    $CK audio A1 "$(L demos)" 0
     $CK log B5 "$l" --want 'data.ile[0-9]+' "${COMMON_FORBID[@]}"
     $CK nonblack B5 $(shots demos topl | tail -20)
     $CK fps B6 "$l" 50   # Azahar, relative; the console is the real test (manual)
@@ -137,6 +138,7 @@ s_race() {
     $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000(300|600|900|1200)_')
     $CK note H3 MANUAL "race start bottom shots shot_1000001/1000030/1000060_bot.png (QA visual review)"
     $CK fps X5 "$l" 45
+    $CK audio A1 "$l" 0
 }
 
 s_stereo_checks() {
@@ -248,6 +250,7 @@ s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y r
     $CK tiles R2 2 $(shots "$tag" topl | grep -E '_10000(30|60)_|_1000[369]00_')
     $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000[369]00_')
     $CK fps X5 "$l" 45
+    $CK audio A1 "$l" 0
     $CK note H3 MANUAL "$tag race start bottom shots shot_1000001/30/60_bot.png (QA visual review)"
     if [ "$n" = 0 ]; then
         $CK log R6 "$l" --want 'rear view on' --want 'rear view off'

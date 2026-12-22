@@ -102,6 +102,8 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 | E5 | GAME OVER / continue (championship / time out) | auto:timeout | GAME OVER page reached, continue / leave works, no FATAL |
 
 ## Play Link
+
+Two-emulator UDS and console checks are owned by the Play Link transport work; until it lands they are recorded as pending (NT).
 | ID | Check | How | Expected |
 |---|---|---|---|
 | L1 | Play Link goes straight to the session page | auto:link | after Play Link: session page (no connection-type page), UDS init ok |
@@ -121,12 +123,13 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 | X5 | Race fps (Azahar relative) | auto:race (`MOTORACER_GPU_STATS=1`) | fps line logged; compare with the previous QA run (no large regression) |
 | X6 | No hang watchdog file, no `lost wakeups` growing without bound | every auto run | no hang.txt / render_thread_hang.txt |
 | X7 | Old 3DS mode boots and races | auto:o3ds (Azahar `is_new_3ds=false`, config restored byte-identically) | `Old 3DS` memory line, sync replay, race frames |
+| A1 | Music and sounds without stutter (owner: music stuttery on a recent build) | auto:demos, race, track_* (log) + manual (console listen) | no `ran dry` blocks, no DSP dropped frames in the `audio:` lines; on the console the title music, demo and race music play smoothly |
 
 ## Packaging
 | ID | Check | How | Expected |
 |---|---|---|---|
 | P1 | .3dsx builds | auto:build | `build/3ds/motoracer.3dsx` |
-| P2 | CIA builds with banner (structure) | auto:cia | NCSD/NCCH structure valid, ExeFS has `banner` (CBMD, CGFX model, BCWAV PCM16), `icon` (SMDH), title ID 000400000F7D4C00 |
+| P2 | CIA builds with banner (structure) | auto:cia | cia.sh passes (DSP IO register mapping check included), NCSD/NCCH structure valid, ExeFS has `banner` (CBMD, CGFX model, BCWAV PCM16), `icon` (SMDH), title ID 000400000F7D4C00 |
 | P3 | Banner shows the bike model + logo, plays "Let's go!" | manual (HOME Menu) | 3D bike and logo visible, sound plays |
 
 ## Manual console checks (owner)
