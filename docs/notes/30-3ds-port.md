@@ -16,7 +16,11 @@ nothing of the game is in the repository or a release.
 ## Decisions
 - Toolchain: devkitARM in a container (`scripts/3ds/Containerfile`, `scripts/3ds/build.sh`; the
   owner prefers no host devkitPro install). CMake with devkitPro's 3DS.cmake: `NINTENDO_3DS`,
-  `__3DS__`.
+  `__3DS__`. Pinned (2026-12-22): the image by digest (`devkitpro/devkitarm@sha256:116afba8...`, the
+  index of the base the port was checked in), and configure checks libctru 2.7.0 / citro3d 1.7.1 from
+  dkp-pacman's database (`$DEVKITPRO/pacman/var/lib/pacman/local/<pkg>-<ver>-<rel>`): another version
+  stops the build unless `-DMOTORACER_3DS_ANY_LIBS=ON`; no database only warns. Moving the pin means
+  re-checking the internals listed in "Hardware-only risks" below.
 - Compact guest layout (`RECOMP_COMPACT_GUEST`, as the PSP) on the 32-bit host; x87 in single
   precision (`RECOMP_FPU_FLOAT`): the VFP11 runs floats about twice as fast as doubles and every native
   was verified in float on the PSP.
@@ -334,7 +338,10 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   (`APT_SetAppCpuTimeLimit(30)`, one thread allowed) for the game's sounds and the application core for
   the CD. Priority: game's sounds 0x19, CD music 0x1a (above the game thread's 0x2f, below the graphics
   render thread's 0x18 on core 2; two threads of one priority never preempt each other, and a CD block
-  can take 10–90 ms). The threads never write the log file (an SD write would hold up a block): the game
+  can take 10–90 ms). On the application core (old 3DS core 0; the CD there, or both if the system core
+  is refused) both are two lower, 0x1b / 0x1c, since 2026-12-22: below libctru's GSP event thread there
+  (0x1a: it feeds the GX queue and signals vblanks; Ogg decoding above it held those up). The log line
+  `audio: stream on DSP channel ...` names core and priority. The threads never write the log file (an SD write would hold up a block): the game
   thread logs their statistics every minute, or every 10 s when a channel ran dry: `audio: channel N: B
   blocks, ran dry D times since the last report, slowest block X ms of 20; wake-up after a DSP frame W
   ms (worst M), longest gap G ms (n x 20 ms queued)` and `audio: DSP dropped F frames since the last
@@ -1058,6 +1065,56 @@ malloc 23.4 MB, linear 11.4 MB used (command buffer 2 MB, three 2 MB vertex aren
 upload textures 1.5 MB; race textures in VRAM). A real old 3DS (64 MB: ~56 MB left -> 36 MB app heap +
 20 MB linear) fits with room. Speed there: CPU-bound, ~3x the New 3DS per frame (268 vs 804 MHz, no L2),
 replay included: expect ~20 fps races.
+
+### Hardware-only risks (fixed 2026-12-22, from a review against the libctru 2.7.0 / citro3d 1.7.1 archives)
+None of these shows in Azahar; all were found by reading the libraries' disassembly.
+- Read-back (`download_target`, mixed CPU / GPU menu frames): `C3D_SyncDisplayTransfer` outside a frame
+  queues the transfer, runs the queue and waits with `gspWaitForEvent(GSPGPU_EVENT_PPF, false)`; libctru's
+  PPF LightEvent is sticky (every frame's screen transfers set it), so the wait returned at once and the
+  CPU invalidated and read the buffer before the transfer had run (stale / uninitialised pixels). Now
+  `g::transfer_begin()` waits for the previous queue and citro3d's callback first, `g::transfer_wait()`
+  after it for the queue (`gxCmdQueueWait`: libctru's isRunning) and the callback (`cb_last`), then the
+  invalidate and the read. (Inside a frame `C3D_SyncDisplayTransfer` only queues the transfer: it is
+  never called there.)
+- citro3d internals used by gfx3ds.cpp: the GX queue as the first member of `__C3D_Context`
+  (`gxCmdQueue_s`: entries +0, maxEntries +4, numEntries +6, curEntry +8, lastEntry +10, callback +12;
+  libctru's interrupt handler clears isRunning, then calls the callback at +12), `C3Di_RenderQueueWaitDone`,
+  `C3D_GetCmdBufUsage` (= ctx +28, written at each split only), libctru's newest-first APT hooks,
+  `C3D_FrameEnd`'s flags. Checked at start (`check_queue`, after `C3D_Init`): 32 entries and a callback in
+  [`__start__`, `__exidx_start`) (the program's .text + .rodata); else logged and the queue is left alone
+  (no callback wrapper, no early submission, no `queue_room`, waits by `gxCmdQueueWait` only). Log:
+  `3ds gfx: citro3d's GX queue checked (32 entries, callback 0x...)`. `MOTORACER_3DS_NO_QUEUE_HOOKS=1`
+  (dev) takes the fallback on purpose.
+- `present16` (CPU-drawn frames) flipped the Direct3D vertex arena and took a ticket while Direct3D
+  draws could be pending: the latest batch pointer then pointed into a reset arena, recorded vertices
+  were never flushed, and retirements tagged `issued() + 1` (textures, upload ring slots) got the CPU
+  frame's ticket and were freed before the frame that drew them. present16 only uses draw_quad's
+  vertices, so it no longer flips; retired textures and upload slots are kept per recording and tagged
+  with the recording's own ticket in `render()`.
+- Bounded waits: the APT hook drains the render thread for at most 500 ms (HOME / sleep / close), logs and
+  goes on; exit waits 2 s for the render thread and 2 s for the GX queue (`gxCmdQueueWait`), and on a
+  timeout logs, flushes and calls `svcExitProcess` without `C3D_Fini` / `gfxExit`.
+- Command buffer: one 2 MB buffer per frame; `GPUCMD_Add` calls svcBreak on overflow. `replay()` checks
+  `g::cmdbuf_full()` before each command: more than 90% used, from libctru's live `gpuCmdBufSize -
+  gpuCmdBufOffset` (each split moves `gpuCmdBuf` on and shrinks the size) or `C3D_GetCmdBufUsage()`
+  (updated at splits), drops the rest of the frame's draws (`3ds gfx: command buffer N% full ...`, at most
+  every 5 s). `MOTORACER_3DS_CMDBUF_LIMIT=<fraction>` (dev, up to 0.9) lowers the threshold.
+- Linear memory: the upload ring textures, present16's texture and the read-back buffer are checked; out
+  of memory an upload slot is retried at its next use (that CPU drawing is not shown), present16 skips
+  the frame, the read-back is skipped (the guest buffer keeps the CPU's pixels) after waiting for the
+  flushed frame. Logged at the first failure and every 600th.
+- Azahar (no caches, no real GSP timing: "no regression" only), 2026-12-22: menus, a race mono and
+  stereo (`MOTORACER_3D_FORCE=1`), the pause menu in stereo with `MOTORACER_3DS_GARBAGE=1` (no magenta in
+  any shot), Exit from the main menu (`guest exited with code 0`, also with `MOTORACER_3DS_NO_QUEUE_HOOKS=1`:
+  `early submission off`, menus normal), old 3DS mode (sync replay, race; after the rebase onto the DSP-woken
+  audio threads: the CD stream on the system core at 0x1a, the game sounds on core -2 at 0x1b, 0 dry
+  blocks; the owner's qt-config.ini restored byte-identically). Read-back: the only one
+  in menus and races is at the name page's exit (page 15, the page transition's shards); with a temporary
+  dump the read-back buffer matched the displayed target (max channel difference 4 = RGB565 rounding)
+  and the shards showed the name page. `MOTORACER_3DS_CMDBUF_LIMIT=0.03` in a stereo race: `command
+  buffer 3% full ...` every 5 s, the top cut part-way and the right eye empty, no panic (a full stereo race
+  frame uses more than 3% = 60 KB). Hardware must confirm: read-back pixels in that transition (stale /
+  garbage shards before), HOME / sleep / close with the render thread, the old 3DS audio priority.
 
 ### Open (graphics)
 - Hardware: the render thread, the cache flushes (garbage fix), RGB565 targets and the new stereo are
