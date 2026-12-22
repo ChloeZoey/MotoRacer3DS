@@ -23,12 +23,11 @@ SD=$SDR/3ds/MotoRacer
 CFG=$AZ/config/azahar-emu/qt-config.ini
 OUT=$OUTD/$NAME
 mkdir -p "$HOME/.cache/folio-test" "$SD/game" "$OUTD"
-rm -rf "$OUT.shots" "$OUT.log" "$OUT.hang.txt" "$OUT.emu.txt"
-
 exec 9>"$HOME/.cache/folio-test/emu.lock"
 t_wait=$(date +%s)
 flock 9
 echo "[$NAME] lock after $(( $(date +%s) - t_wait )) s"
+rm -rf "$OUT.shots" "$OUT.log" "$OUT".*hang*.txt "$OUT.emu.txt"
 # game files as shipped (rsync copies only what differs from the GOG copy: saves, CONFIG.BPT, lists)
 rsync -a --exclude='*.wav' --exclude='__support' --exclude='webcache.zip' "$GAME/" "$SD/game/"
 [ "${WITH_MUSIC:-}" = 1 ] && rsync -a "$GAME/"*.wav "$SD/game/"
@@ -63,19 +62,31 @@ if [ -n "${QA_AZAHAR:-}" ]; then
     sed -i -e "$QA_AZAHAR" "$CFG"
 fi
 
-t0=$(date +%s)
-flatpak run org.azahar_emu.Azahar -w "$APP" >"$OUT.emu.txt" 2>&1 &
-while :; do
-    sleep 2
-    el=$(( $(date +%s) - t0 ))
-    [ "$el" -ge "$SECS" ] && { echo "[$NAME] stopped at the time limit ($SECS s)"; break; }
-    if [ -n "${QA_UNTIL:-}" ] && grep -qE "$QA_UNTIL" "$SD/motoracer.log" 2>/dev/null; then
-        sleep "${QA_AFTER:-3}"; echo "[$NAME] log matched QA_UNTIL after $el s"; break
-    fi
-    if [ -n "${QA_UNTIL_FILE:-}" ] && [ -e "$SD/$QA_UNTIL_FILE" ]; then
-        sleep "${QA_AFTER:-3}"; echo "[$NAME] $QA_UNTIL_FILE written after $el s"; break
-    fi
-    pgrep -f "^azahar -w $APP" >/dev/null || { echo "[$NAME] emulator ended by itself after $el s"; break; }
+# an emulator that disappears without the game having exited was killed from outside (seen with other
+# agents' clean-ups): start again, at most twice, still holding the lock
+for attempt in 1 2 3; do
+    rm -f "$SD"/shot_*.raw "$SD/motoracer.log"
+    t0=$(date +%s)
+    flatpak run org.azahar_emu.Azahar -w "$APP" >"$OUT.emu.txt" 2>&1 &
+    killed=0
+    while :; do
+        sleep 2
+        el=$(( $(date +%s) - t0 ))
+        [ "$el" -ge "$SECS" ] && { echo "[$NAME] stopped at the time limit ($SECS s)"; break; }
+        if [ -n "${QA_UNTIL:-}" ] && grep -qE "$QA_UNTIL" "$SD/motoracer.log" 2>/dev/null; then
+            sleep "${QA_AFTER:-3}"; echo "[$NAME] log matched QA_UNTIL after $el s"; break
+        fi
+        if [ -n "${QA_UNTIL_FILE:-}" ] && [ -e "$SD/$QA_UNTIL_FILE" ]; then
+            sleep "${QA_AFTER:-3}"; echo "[$NAME] $QA_UNTIL_FILE written after $el s"; break
+        fi
+        if ! pgrep -f "^azahar -w $APP" >/dev/null; then
+            echo "[$NAME] emulator ended by itself after $el s"
+            grep -qE 'guest exited|FATAL|CPU exception' "$SD/motoracer.log" 2>/dev/null || killed=1
+            break
+        fi
+    done
+    [ "$killed" = 1 ] && [ "$attempt" -lt 3 ] && { echo "[$NAME] no exit in the log: killed from outside? retrying"; sleep 2; continue; }
+    break
 done
 close
 echo "$(( $(date +%s) - t0 ))" > "$OUT.secs"

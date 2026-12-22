@@ -15,6 +15,7 @@ QA_RESULTS=<file>, appends a JSON record {id, status, detail, evidence} for the 
   check.py navskip <id> <log> <page> [items that must be hidden]       D-pad skips hidden menu rows
   check.py dispseries <id> <x0,y0,x1,y1> <lo> <hi> <topl.png>...       eye disparity of a box over shots
   check.py stable <id> <x0,y0,x1,y1> <png>...                           a box identical in every shot
+  check.py navreach <id> <log> <page> <items>                           D-pad reaches these menu items
   check.py replay <id> <log>                                            race vs replay RP lines
   check.py cia <id> <cia>                                               CIA / banner structure
   check.py note <id> <status> <detail>                                  record a manual / skipped line
@@ -373,6 +374,19 @@ def c_fps(cid, path, min_fps):
     return record(cid, ok, '; '.join(parts) or 'no race windows', [path])
 
 
+def c_navreach(cid, path, page, need):
+    """the D-pad cursor reached every item in <need> (comma list) on <page> (any dump size)"""
+    cur = set()
+    for l in open(path, errors='replace'):
+        m = re.match(r'menu dump: page (\d+) cursor (-?\d+)', l)
+        if m and m.group(1) == page:
+            cur.add(int(m.group(2)))
+    want = {int(v) for v in need.split(',') if v}
+    miss = sorted(want - cur)
+    return record(cid, bool(cur) and not miss, f'page {page}: cursor visited {sorted(c for c in cur if c >= 0)}'
+                  + (f', never reached {miss}' if miss else ''), [path])
+
+
 def c_navskip(cid, path, page, must_hide):
     """menu dump (MOTORACER_MENU_DUMP=1): on page <page> the D-pad cursor never lands on an item placed
     off screen (hidden rows), and every item in <must_hide> (comma list, may be empty) is hidden"""
@@ -476,6 +490,7 @@ def main(a):
     elif cmd == 'navskip': c_navskip(a[1], a[2], a[3], a[4] if len(a) > 4 else '')
     elif cmd == 'dispseries': c_dispseries(a[1], a[2], a[3], a[4], a[5:])
     elif cmd == 'stable': c_stable(a[1], a[2], a[3:])
+    elif cmd == 'navreach': c_navreach(a[1], a[2], a[3], a[4])
     elif cmd == 'mapfit': c_mapfit(a[1], a[2:])
     elif cmd == 'replay': c_replay(a[1], a[2])
     elif cmd == 'cia': c_cia(a[1], a[2])

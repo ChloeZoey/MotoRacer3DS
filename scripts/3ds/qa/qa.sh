@@ -125,18 +125,14 @@ s_race() {
         MOTORACER_LAPS=1 MOTORACER_SWKBD_TEXT=ab1 MOTORACER_GPU_STATS=1 \
         "MOTORACER_AUTOKEYS=$SOLO_RACE 3000 +UP 40000 -UP 42000 LEFT 500 ENTER 85000 RIGHT 500 ENTER 6000 DOWN 500 ENTER" \
         "MOTORACER_3DS_SHOT_RACE=1 30 60 120 300 600 900 1200 2000 2600 3000 3400 4000" \
-        "MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START" \
-        "MOTORACER_3DS_SHOT=${RACE_SHOTS:-86000 88500 $(seq -s' ' 91000 500 100000) $(seq -s' ' 130000 4000 330000)}" "${extra[@]}"
+        "MOTORACER_3DS_SHOT=${RACE_SHOTS:-$(seq -s' ' 130000 4000 330000)}" "${extra[@]}"
     hangcheck "$tag"
     local l; l=$(L "$tag")
     $CK log R4 "$l" --want 'render target 400x240 -> 400x240 at 0,0' "${COMMON_FORBID[@]}"
     $CK log E1 "$l" --want 'speedometer: hidden by the game for its race-end sequence'
     $CK replay E2 "$l"
     $CK log E4 "$l" --want 'system keyboard -> initials "AB1"'
-    $CK log R6 "$l" --want 'rear view on' --want 'rear view off'
-    $CK differ R6 "$(S "$tag" 86000_topl)" "$(S "$tag" 88500_topl)"
     $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000(300|600|900|1200)_')
-    $CK note R7 MANUAL "pause open / close bottom-screen shots $OUT/$tag.shots/shot_91000..100000_bot.png (QA visual review)"
     $CK note H3 MANUAL "race start bottom shots shot_1000001/1000030/1000060_bot.png (QA visual review)"
     $CK fps X5 "$l" 45
 }
@@ -156,27 +152,34 @@ s_stereo_checks() {
     $CK note E3 MANUAL "replay camera stereo: replay frames in $OUT/$tag.shots (QA visual review; console look)"
 }
 s_stereo() {
-    RACE_SHOTS="$(seq -s' ' 36000 1500 80000) 86000 88500 $(seq -s' ' 91000 1000 100000) $(seq -s' ' 130000 4000 330000)" \
+    RACE_SHOTS="$(seq -s' ' 36000 1500 80000) $(seq -s' ' 130000 4000 330000)" \
         s_race stereo MOTORACER_3D_FORCE=1 MOTORACER_3DS_GARBAGE=1
     s_stereo_checks
 }
 
 # exploration-grade scenarios (keys still being tuned): practice setup, bike page, Play Link, time-out
-s_practice() {   # Solo -> select mode: Back(0) / Practice(1, left card) / Single race(2) / Championship(3)
+# Solo -> select mode (Back 0 / Practice 1, the left card / Single race 2 / Championship 3) -> Practice ->
+# the track page (page 6: Back 0, Continue 1 (Enter), arrows 2 / 3 (Left / Right keys), 4 options?, laps - / +
+# 5 / 6, TIME ATTACK 7) -> bike page (page 10: arrows 0 / 1, Start 2 (Enter), Back 3, A-T 4, M-T 5) -> race.
+# D-pad sweeps on both pages; the checks want every option reached by the cursor.
+s_practice() {
+    local sweep="DOWN 700 DOWN 700 DOWN 700 DOWN 700 UP 700 UP 700 UP 700 UP 700 UP 700 DOWN 700 DOWN 700 RIGHT 700 DOWN 700 UP 700 UP 700 LEFT 700"
     local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT ENTER 5000 UP 800 UP 800 LEFT 800 ENTER 7000"
-    k="$k DOWN 800 DOWN 800 DOWN 800 DOWN 800 RIGHT 800 RIGHT 800 LEFT 800 UP 800 UP 800 ENTER 1500 UP 800 ENTER 1500"
-    k="$k UP 800 UP 800 UP 800 ENTER 7000 UP 800 RIGHT 800 RIGHT 800 DOWN 800 ENTER 1500 DOWN 800 ENTER 1500 LEFT 800 ENTER 2000"
-    run practice 170 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 70000 1500 170000)"
+    k="$k $sweep 1000 ENTER 7000 $sweep 1000 ENTER"
+    QA_UNTIL='first Blt present \(race\)' QA_AFTER=6 run practice 200 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 \
+        "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 70000 1500 200000)"
     hangcheck practice
-    $CK log S1 "$(L practice)" "${COMMON_FORBID[@]}"
-    $CK note S1 MANUAL "practice page: cursor / values in $OUT/practice.log (menu dump) and shots (QA review)"
-    $CK note S2 MANUAL "bike page transmission switch: $OUT/practice.log / shots (QA review)"
+    local l; l=$(L practice)
+    $CK log S1 "$l" --want 'menu: page 6' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+    $CK navreach S1 "$l" 6 5,6,7         # laps - / +, TIME ATTACK
+    $CK navreach S2 "$l" 10 4,5          # A-T / M-T
+    $CK note S2 MANUAL "bike page: transmission value change after A on A-T / M-T (shots in $OUT/practice.shots)"
 }
 s_link() {   # main menu -> Play Link -> (protocol page: Local wireless) -> sessions -> New game -> lobby -> chat -> back -> exit
     local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 5000 DOWN 800 ENTER 7000 ENTER 8000"
     k="$k ESC 4000 ESC 4000 ESC 4000 ESC 4000 ESC"     # lobby -> sessions -> protocol -> main menu -> ESC = Exit
     QA_UNTIL="guest exited" run link 200 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 MOTORACER_NET_LOG=1 \
-        "MOTORACER_SWKBD_TEXT=QA here" "MOTORACER_FAKE_HID=61000 Y" \
+        "MOTORACER_SWKBD_TEXT=QA here" "MOTORACER_FAKE_HID=44000 Y 3000 Y 3000 Y 3000 Y 3000 Y 3000 Y" \
         "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 44000 1500 200000)"
     hangcheck link
     local l; l=$(L link)
@@ -184,14 +187,19 @@ s_link() {   # main menu -> Play Link -> (protocol page: Local wireless) -> sess
     $CK note L2 MANUAL "session page refresh / search item: menu dump of page 7 in $l and shots (QA review)"
     $CK log L3 "$l" --want 'DirectPlay: Open \(create' --want 'net: (hosting|local wireless network up)' --want 'flags 11' --forbid 'flags 8\b' "${COMMON_FORBID[@]}"
     $CK log X2 "$l" --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
-    if [ -x "$HERE/scripts/3ds/link_test.sh" ]; then
-        $CK note L5 MANUAL "scripts/3ds/link_test.sh exists: run it (two emulators, UDS); see its own output"
-    else
-        $CK note L5 NT "no scripts/3ds/link_test.sh on this branch (two-emulator UDS test is manual)"
-    fi
+    $CK log L3 "$l" --want 'lobby chat: "QA here"'
     $CK note L4 MANUAL "two desktop instances over UDP: 31-link-multiplayer.md (desktop build)"
     $CK note L6 MANUAL "two consoles"
 }
+s_link_uds() {   # two emulators in a private room (scripts/3ds/link_test.sh of the transport work), if present
+    if [ ! -f "$HERE/scripts/3ds/link_test.sh" ]; then
+        $CK note L5 NT "no scripts/3ds/link_test.sh on this branch (two-emulator UDS test is manual)"; return
+    fi
+    [ "${QA_CHECK_ONLY:-}" = 1 ] || bash "$HERE/scripts/3ds/link_test.sh" "$X" "$OUT/link_uds" 230 > "$OUT/link_uds.txt" 2>&1
+    $CK log L5 "$OUT/link_uds.host.log" --want 'DirectPlay: Open \(create' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+    $CK log L5 "$OUT/link_uds.join.log" --want 'DirectPlay: Open \(join\) -> ok' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+}
+
 s_timeout() {   # no throttle: the time runs out (blinking time), CONTINUE YES, out again, NO -> GAME OVER
     run timeout 330 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 \
         "MOTORACER_AUTOKEYS=$SOLO_RACE 60000 LEFT 500 ENTER 50000 RIGHT 500 ENTER 10000 ENTER 5000 ENTER 5000 ENTER" \
@@ -215,28 +223,47 @@ track_keys() {   # track_keys <n>: n RIGHT presses from Speed Bay, then Continue
     for ((i = 0; i < $1; i++)); do k="$k +RIGHT 20 -RIGHT 2500"; done
     echo "$k +DOWN 20 -DOWN 1500 ENTER"
 }
-s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand)
-    local n=$1 tag=track_$1
-    QA_UNTIL_FILE=shot_1000900_bot.raw run "$tag" 200 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
+s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y rear view, pause open / close
+    local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900"
+    if [ "$n" = 0 ]; then
+        pad=("MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START" \
+             "MOTORACER_3DS_SHOT=86000 88500 $(seq -s' ' 91000 500 100000)")
+    fi
+    QA_UNTIL_FILE=shot_1000900_bot.raw run "$tag" 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
         "MOTORACER_AUTOKEYS=$TO_TRACKS $(track_keys "$n") $START_BIKE 3000 +UP" \
-        "MOTORACER_3DS_SHOT_RACE=1 30 60 300 600 900"
+        "MOTORACER_3DS_SHOT_RACE=$shots" "${pad[@]}"
     hangcheck "$tag"
     local l; l=$(L "$tag")
     $CK log R1 "$l" --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
     $CK note S4 "$(grep -q 'data.ile' "$l" && echo PASS || echo FAIL)" "$tag loads $(grep -o 'data.ile[0-9]*' "$l" | sort -u | tr '\n' ' ')"
-    $CK tiles R2 2 $(shots "$tag" topl | grep -E '_10000(30|60)|_1000[369]00')
-    $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000[369]00')
+    $CK tiles R2 2 $(shots "$tag" topl | grep -E '_10000(30|60)_|_1000[369]00_')
+    $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000[369]00_')
     $CK fps X5 "$l" 45
+    $CK note H3 MANUAL "$tag race start bottom shots shot_1000001/30/60_bot.png (QA visual review)"
+    if [ "$n" = 0 ]; then
+        $CK log R6 "$l" --want 'rear view on' --want 'rear view off'
+        $CK differ R6 "$(S "$tag" 86000_topl)" "$(S "$tag" 88500_topl)"
+        $CK note R7 MANUAL "pause open / close bottom shots $OUT/$tag.shots/shot_91000..100000_bot.png (QA visual review)"
+    fi
 }
 
 s_report() {
     $CK report "$QA_RESULTS" "$HERE/docs/qa/3ds-checklist.md" "$OUT/report.md"
-    $CK sheet "$OUT/sheet.png" ${QA_SHEET:-$(ls "$OUT"/*.shots/*.png 2>/dev/null | head -40)}
+    # contact sheet: a few key shots of every run (the n-th shot of a kind, when it exists)
+    local pick=() r k n f
+    pk() { f=$(shots "$1" "$2" | sed -n "${3}p"); [ -n "$f" ] && pick+=("$f"); }
+    pk menus topl 40; pk menus topl 55; pk menus topl 70; pk menus topl 85; pk menus topl 100; pk menus topl 160
+    pk practice topl 12; pk practice topl 30; pk link topl 10; pk timeout topl 3; pk timeout bot 40
+    for r in race stereo; do pk $r topl 6; pk $r bot 6; pk $r topl 20; done
+    pk stereo topr 6; pk demos topl 12; pk demos topl 25; pk demos topl 50
+    for n in 0 1 2 3 4 5 6 7 8 9; do pk track_$n topl 5; pk track_$n bot 5; done
+    pk o3ds topl 2
+    $CK sheet "$OUT/sheet.png" ${QA_SHEET:-${pick[@]}}
 }
 
 for s in "$@"; do
     case $s in
-    all) for t in build cia menus name_kbd practice link timeout race stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
+    all) for t in build cia menus name_kbd practice link link_uds timeout race stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
     tracks) for n in 0 1 2 3 4 5 6 7 8 9; do s_track "$n"; done ;;
     track_*) s_track "${s#track_}" ;;
     report) s_report ;;
