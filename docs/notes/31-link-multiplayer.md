@@ -292,8 +292,15 @@ session menu".
   system files); `pause` / `resume` is the closest (everything stops, see above).
 - Exit (also HOME > Close): the exit handler now leaves the session (LEAVE to the peers) before
   `udsExit`, so the others hear it at once.
-- Scans: `udsScanBeacons` returns at once in Azahar; the scan loop called it back to back for its 700 ms.
-  It now waits up to 100 ms between scans. Scan errors are logged (4 times).
+- Scans: the scan loop called `udsScanBeacons` back to back for its 700 ms; it now waits up to 100 ms
+  between calls (for an implementation that returns at once). Scan errors are logged (4 times), and so are
+  the first 3 calls' durations and each host's first beacon (`net: udsScanBeacons took N ms`, `net: first
+  beacon from <mac> (scan call N, M ms since the first)`), for the Games list's delay on consoles. Azahar:
+  a call blocks 300 ms. There the client listed the host 12 s (game time) after its own page opened, but
+  the host had only just created its network: its Azahar log shows the create (`SetProbeResponseParam`)
+  15 s (wall) after its page opened, for a New game press 3 s (game time) after it, so the emulators ran
+  slowly there; the beacon came in the first scan after the create, as far as the two clocks can be
+  matched.
 - Connect: the 5 tries now wait 100 ms between them.
 - Checked and kept: data channel 1 (non-zero), `UDS_DEFAULT_RECVBUFSIZE` 0x2E30 in a 0x3000 shared block,
   datagrams ≤ 1400 < `UDS_DATAFRAME_MAXSIZE` (0x5C6; the game's largest message 0x400 + 16 bytes of
