@@ -457,7 +457,7 @@ def c_report(results, checklist, out):
     for line in open(results):
         r = json.loads(line)
         recs.setdefault(r['id'], []).append(r)
-    rank = {'FAIL': 0, 'NT': 1, 'MANUAL': 2, 'PASS': 3}
+    rank = {'FAIL': 0, 'NT': 1, 'MANUAL': 2, 'PASS*': 3, 'PASS': 4}
     rows, counts = [], {}
     for line in open(checklist):
         m = re.match(r'\| ([A-Z]\d+) \| ([^|]+) \|', line)
@@ -465,13 +465,19 @@ def c_report(results, checklist, out):
             continue
         cid, what = m.group(1), m.group(2).strip()
         rs = recs.get(cid, [])
-        st = min((r['status'] for r in rs), key=lambda s: rank.get(s, 1)) if rs else 'NT'
+        # MANUAL records only say a console look is still wanted: the automated / reviewed ones decide
+        auto = [r['status'] for r in rs if r['status'] != 'MANUAL']
+        st = min(auto, key=lambda s: rank.get(s, 1)) if auto else ('MANUAL' if rs else 'NT')
+        if auto and len(auto) < len(rs) and st == 'PASS':
+            st = 'PASS*'   # passes in Azahar; a console look is still listed
         counts[st] = counts.get(st, 0) + 1
         det = ' / '.join(r['detail'] for r in rs)[:400] or 'not run'
         ev = ', '.join(sorted({e for r in rs for e in r['evidence']}))[:300]
         rows.append(f'| {cid} | {st} | {what} | {det} | {ev} |')
     with open(out, 'w') as f:
-        f.write('# 3DS QA results\n\n' + ', '.join(f'{k} {v}' for k, v in sorted(counts.items())) + '\n\n')
+        f.write('# 3DS QA results\n\n' + ', '.join(f'{k} {v}' for k, v in sorted(counts.items())) + '\n\n'
+                'PASS* = passes in Azahar (scripted or QA review of the shots); a console check is still listed. '
+                'MANUAL = console only. NT = not tested.\n\n')
         f.write('| ID | Result | Check | Detail | Evidence |\n|---|---|---|---|---|\n' + '\n'.join(rows) + '\n')
     print(f'report: {out} {counts}')
 

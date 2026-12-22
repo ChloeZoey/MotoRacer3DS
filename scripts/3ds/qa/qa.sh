@@ -51,12 +51,13 @@ hangcheck() {   # X6 for every run
 COMMON_FORBID=(--forbid 'FATAL' --forbid 'CPU exception' --forbid 'vertex pool: [0-9]+ of' --forbid 'render thread off')
 
 s_build() {
-    (cd "$HERE" && scripts/3ds/build.sh build/3ds) > "$OUT/build.txt" 2>&1
+    [ "${QA_CHECK_ONLY:-}" = 1 ] || (cd "$HERE" && scripts/3ds/build.sh build/3ds) > "$OUT/build.txt" 2>&1
     if [ -f "$X" ]; then $CK note P1 PASS "$(ls -la "$X" | awk '{print $5, $9}')"; else $CK note P1 FAIL "no $X (see $OUT/build.txt)"; fi
 }
 
 s_cia() {
     local tools=$HERE/build/cia-tools
+    if [ "${QA_CHECK_ONLY:-}" != 1 ]; then
     [ -x "$tools/makerom" ] || "$HERE/scripts/3ds/get_cia_tools.sh" "$tools" >/dev/null
     rm -f "$OUT/MotoRacer.cia"
     podman run --rm -v "$HERE":/src:z -w /src -v "${GAME_DIR:-$HOME/.local/share/MotoRacerRecomp/game}":/game:ro,z \
@@ -64,6 +65,7 @@ s_cia() {
         -e PATH=/opt/ciatools:/opt/devkitpro/devkitARM/bin:/opt/devkitpro/tools/bin:/usr/local/bin:/usr/bin:/bin \
         motoracer3ds-build scripts/3ds/cia.sh "$(realpath --relative-to="$HERE" "$(dirname "$X")")" /game /out/MotoRacer.cia \
         > "$OUT/cia.txt" 2>&1
+    fi
     $CK cia P2 "$OUT/MotoRacer.cia"
     $CK note P3 MANUAL "banner model / logo / sound on the HOME Menu: console only ($(grep -m1 'banner' "$OUT/cia.txt"))"
 }
@@ -208,6 +210,7 @@ s_timeout() {   # no throttle: the time runs out (blinking time), CONTINUE YES, 
     $CK log E5 "$(L timeout)" "${COMMON_FORBID[@]}"
     $CK note E5 MANUAL "CONTINUE prompt / GAME OVER pages: $OUT/timeout.shots (QA review)"
     # POS label and "/24" (bottom screen, top-right group) while the remaining time blinks 09 .. 00
+    $CK log H5 "$(L timeout)" --want 'race setup 2'   # a second race (CONTINUE YES): its gauges in the shots
     $CK stable H4 280,76,320,95 $(shots timeout bot | grep -E '_100(1[2-9]|20)[0-9][0-9]_')
 }
 s_o3ds() {
@@ -221,12 +224,12 @@ s_o3ds() {
 track_keys() {   # track_keys <n>: n RIGHT presses from Speed Bay, then Continue
     local k="" i
     for ((i = 0; i < $1; i++)); do k="$k +RIGHT 20 -RIGHT 2500"; done
-    echo "$k +DOWN 20 -DOWN 1500 ENTER"
+    echo "$k 1500 $CONTINUE"
 }
 s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y rear view, pause open / close
     local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900"
     if [ "$n" = 0 ]; then
-        pad=("MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START" \
+        pad=("MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START 4000 SELECT 2000 SELECT 2000 SELECT 2000 SELECT" \
              "MOTORACER_3DS_SHOT=86000 88500 $(seq -s' ' 91000 500 100000)")
     fi
     QA_UNTIL_FILE=shot_1000900_bot.raw run "$tag" 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
@@ -235,7 +238,8 @@ s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y r
     hangcheck "$tag"
     local l; l=$(L "$tag")
     $CK log R1 "$l" --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
-    $CK note S4 "$(grep -q 'data.ile' "$l" && echo PASS || echo FAIL)" "$tag loads $(grep -o 'data.ile[0-9]*' "$l" | sort -u | tr '\n' ' ')"
+    local want; want=$(echo "ile01 ile05 ile03 ile04 ile02 ile06 ile08 ile09 ile10 ile11" | cut -d' ' -f$((n + 1)))
+    $CK note S4 "$(grep -qi "data.$want" "$l" && echo PASS || echo FAIL)" "$tag wants $want, loads $(grep -oi 'data.ile[0-9]*' "$l" | sort -u | tr '\n' ' ')"
     $CK tiles R2 2 $(shots "$tag" topl | grep -E '_10000(30|60)_|_1000[369]00_')
     $CK mapfit H2 $(shots "$tag" bot | grep -E '_1000[369]00_')
     $CK fps X5 "$l" 45
@@ -243,11 +247,16 @@ s_track() {   # s_track <n> (0 Speed Bay ... 9 Sea of Sand); Speed Bay also: Y r
     if [ "$n" = 0 ]; then
         $CK log R6 "$l" --want 'rear view on' --want 'rear view off'
         $CK differ R6 "$(S "$tag" 86000_topl)" "$(S "$tag" 88500_topl)"
+        $CK log H5 "$l" --want 'speedometer: hidden \(F7'
         $CK note R7 MANUAL "pause open / close bottom shots $OUT/$tag.shots/shot_91000..100000_bot.png (QA visual review)"
     fi
 }
 
 s_report() {
+    # QA's visual verdicts on shots (one "ID STATUS detail" per line), written after looking at the evidence
+    if [ -f "$OUT/review.txt" ]; then
+        while read -r id st rest; do [ -n "$id" ] && [ "${id:0:1}" != "#" ] && $CK note "$id" "$st" "QA review: $rest"; done < "$OUT/review.txt"
+    fi
     $CK report "$QA_RESULTS" "$HERE/docs/qa/3ds-checklist.md" "$OUT/report.md"
     # contact sheet: a few key shots of every run (the n-th shot of a kind, when it exists)
     local pick=() r k n f
