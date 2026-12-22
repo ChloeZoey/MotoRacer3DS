@@ -438,8 +438,10 @@ def c_dispseries(cid, bx, lo, hi, files):
         out.append(f'{os.path.basename(p).split("_")[1]}:{abs(d)}')
         if not int(lo) <= abs(d) <= int(hi):
             out[-1] += '!'
-    ok = bool(vals) and all(int(lo) <= v <= int(hi) for v in vals)
-    return record(cid, ok, f'box {bx}, want {lo}..{hi} px: ' + ' '.join(out), files[:1])
+    # a page transition (shards drawn at screen depth over the box) gives an odd frame: allow one in ten
+    bad = sum(1 for v in vals if not int(lo) <= v <= int(hi))
+    ok = bool(vals) and bad <= len(vals) // 10
+    return record(cid, ok, f'box {bx}, want {lo}..{hi} px ({bad} of {len(vals)} out): ' + ' '.join(out), files[:1])
 
 
 def c_stable(cid, bx, files):

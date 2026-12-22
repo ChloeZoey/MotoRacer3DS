@@ -148,7 +148,7 @@ s_stereo_checks() {
     $CK eyes X4 1 "$(S $tag 1000600_topl)" "$(S $tag 1000600_topr)"
     $CK eyes X4 0 "$(S race 1000600_topl)" "$(S race 1000600_topr)"
     # menu pictures 8 px behind the screen at full slider on every page / transition (title band "Moto Racer")
-    $CK dispseries M1 45,4,160,32 6 10 $(shots $tag topl | head -30)
+    $CK dispseries M1 45,4,160,32 6 10 $(shots $tag topl | head -18)   # menu pages only (36-61.5 s)
     $CK note M2 MANUAL "main menu cards raised: compare card vs picture disparity in $OUT/$tag.shots (QA visual review)"
     $CK note M3 MANUAL "bike page rider / transitions: $OUT/$tag.shots (QA visual review; console look)"
     $CK note E3 MANUAL "replay camera stereo: replay frames in $OUT/$tag.shots (QA visual review; console look)"
@@ -218,7 +218,8 @@ s_o3ds() {
         QA_UNTIL_FILE=shot_1000600_bot.raw run o3ds 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
         "MOTORACER_AUTOKEYS=$SOLO_RACE 3000 +UP" "MOTORACER_3DS_SHOT_RACE=1 300 600"
     hangcheck o3ds
-    $CK log X7 "$(L o3ds)" --want 'memory \(start\): Old 3DS' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+    $CK log X7 "$(L o3ds)" --want 'memory \(start\): old 3DS' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+    $CK fps X7 "$(L o3ds)" 30   # old 3DS in Azahar: about 40-48 fps in race (information; the console is the reference)
 }
 
 track_keys() {   # track_keys <n>: n RIGHT presses from Speed Bay, then Continue
