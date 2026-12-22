@@ -626,6 +626,7 @@ uint32_t race_frames = 0;   // race frames presented (MOTORACER_3DS_SHOT_RACE, d
 bool last_present_race = false;   // the last presented frame was a race frame
 
 std::vector<Place> elem_place;
+std::vector<n3ds_map::Rect> hud_rects;   // the HUD groups' boxes as placed on the bottom screen (the track map avoids them)
 
 enum class Pass { Top, Bottom };
 
@@ -980,6 +981,8 @@ void hud_layout() {
         elem_place.push_back(groups[gi].p);
         groups[gi].p.s = -static_cast<float>(elem_place.size() - 1) - 1.f;   // remember the index (negative)
     }
+    hud_rects.clear();
+    for (const Box &b : placed) hud_rects.push_back({b.x0, b.y0, b.x1, b.y1});
     for (size_t i = 0; i < n; i++) {
         if (group_of[i] < 0) continue;
         Cmd &c = cmds[hud[i]];
@@ -1276,7 +1279,7 @@ void render(bool present, bool race) {
     }
     // overscan only for full-screen pictures (the 4:3 ones have black bars to shift into)
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
-    if (present && race) n3ds_map::snapshot(f->map);   // its dots go into the arena flushed below
+    if (present && race) n3ds_map::snapshot(f->map, hud_rects.data(), static_cast<int>(hud_rects.size()));   // its dots go into the arena flushed below
     else f->map = n3ds_map::Snap{};
     f->ticket = g::issue();
     f->uploads.swap(vram_pending);

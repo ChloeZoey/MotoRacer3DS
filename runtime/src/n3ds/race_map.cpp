@@ -33,12 +33,15 @@ constexpr uint32_t TRACK = 0x52c108, SECTOR = 252;
 constexpr uint32_t BIKES = 0x581218, BIKE_SIZE = 0x3209, BIKE_COUNT = 0x509bac, PLAYER = 0x508834;
 constexpr uint32_t BIKE_ACTIVE = 0x68, BIKE_POS = 0x30;
 
-// The map's box on the bottom screen (320x240), in the space the HUD leaves free (lap / time above,
-// the best lap and TIME / POS at the upper right, the 1.5x gauges at the lower right): a tall box on the
-// left, or a wide one above the gauges, whichever shows the track larger.
+// The map's box on the bottom screen (320x240): the largest rectangle the HUD groups leave free (their
+// boxes as placed this race, n3ds_map::snapshot's `hud`), whichever shows the track largest. The groups
+// sit in the corners and grow during a race (the lap times under the lap counter, the best-lap list): the
+// map is fitted again when a group's box reaches into it, or when a fit 15% larger becomes free.
 struct Box { float x0, y0, x1, y1; };
-constexpr Box BOXES[2] = {{8.f, 30.f, 168.f, 232.f}, {8.f, 30.f, 228.f, 160.f}};
-
+constexpr float SCREEN_M = 6.f;   // margin to the screen's edges
+constexpr float HUD_GAP = 4.f;    // space kept between the map's box and a HUD group's box
+constexpr float PAD = 6.f;        // inside the box: the line's half width and the dots
+constexpr Box FALLBACK = {8.f, 30.f, 168.f, 232.f};   // no HUD known yet: the middle left
 // Colours (ARGB), picked to sit on the blue-grey gradient (0x203048 -> 0x080c14)
 constexpr uint32_t C_LINE = 0xFF7088ACu;     // the track: muted steel blue
 constexpr uint32_t C_START = 0xFFF2F6FCu;    // the start / finish tick
@@ -70,7 +73,11 @@ struct Track {
     TLVertex *vb = nullptr;                    // outline: vertices then indices, one linear block
     uint16_t *ib = nullptr;
     uint32_t n_idx = 0;
+    Box box{};                                 // the box it was fitted into, and its scale
+    float scale = 0;
 } track;
+std::vector<Box> hud_boxes;                     // the HUD groups' boxes (latest)
+bool hud_changed_since_fit = false;
 
 struct Retired { void *mem; uint32_t ticket; };
 std::vector<Retired> retired;
@@ -154,8 +161,57 @@ void ribbon(const std::vector<P2> &pts, bool closed, float w, float f, uint32_t 
     }
 }
 
+bool hits(const Box &a, const Box &b) {
+    return a.x0 < b.x1 + HUD_GAP && b.x0 < a.x1 + HUD_GAP && a.y0 < b.y1 + HUD_GAP && b.y0 < a.y1 + HUD_GAP;
+}
+
+// The HUD boxes the map keeps clear of: the groups' boxes as placed, the groups in the top row extended
+// GROW pixels down (the lap times under the lap counter and the best-lap list add a line a lap: fewer
+// refits as they grow), and the top-left lap / time group reserved before it first shows (it comes ~5 s
+// into the race, after the countdown).
+constexpr float GROW = 16.f;
+constexpr Box LAP_GROUP = {4.f, 4.f, 102.f, 23.f};   // group 0 (lap / lap time) as placed at 1:1
+std::vector<Box> keep_clear(const std::vector<Box> &hud) {
+    std::vector<Box> out;
+    bool top_left = false;
+    for (Box b : hud) {
+        if (b.y0 < 0.25f * static_cast<float>(g::BOT_H)) b.y1 += GROW;
+        top_left |= b.x0 < 0.25f * static_cast<float>(g::BOT_W) && b.y0 < 0.25f * static_cast<float>(g::BOT_H);
+        out.push_back(b);
+    }
+    if (!top_left) out.push_back({LAP_GROUP.x0, LAP_GROUP.y0, LAP_GROUP.x1, LAP_GROUP.y1 + GROW});
+    return out;
+}
+
+// The free rectangles: every box whose edges are the screen's (less the margin) or a HUD box's (plus the
+// gap) and that overlaps no HUD box; the maximal ones are among them.
+std::vector<Box> free_boxes(const std::vector<Box> &hud_placed) {
+    if (hud_placed.empty()) return {FALLBACK};
+    const std::vector<Box> hud = keep_clear(hud_placed);
+    const float W = static_cast<float>(g::BOT_W), H = static_cast<float>(g::BOT_H);
+    std::vector<float> xs0{SCREEN_M}, xs1{W - SCREEN_M}, ys0{SCREEN_M}, ys1{H - SCREEN_M};
+    for (const Box &b : hud) {
+        xs0.push_back(b.x1 + HUD_GAP), xs1.push_back(b.x0 - HUD_GAP);
+        ys0.push_back(b.y1 + HUD_GAP), ys1.push_back(b.y0 - HUD_GAP);
+    }
+    std::vector<Box> out;
+    for (float x0 : xs0)
+        for (float x1 : xs1)
+            for (float y0 : ys0)
+                for (float y1 : ys1) {
+                    if (x0 < SCREEN_M || x1 > W - SCREEN_M || y0 < SCREEN_M || y1 > H - SCREEN_M) continue;
+                    if (x1 - x0 < 24.f + 2 * PAD || y1 - y0 < 24.f + 2 * PAD) continue;
+                    const Box c{x0, y0, x1, y1};
+                    bool ok = true;
+                    for (const Box &b : hud) ok = ok && !(c.x0 < b.x1 + HUD_GAP - 0.01f && b.x0 - HUD_GAP + 0.01f < c.x1 &&
+                                                          c.y0 < b.y1 + HUD_GAP - 0.01f && b.y0 - HUD_GAP + 0.01f < c.y1);
+                    if (ok) out.push_back(c);
+                }
+    return out;
+}
+
 // Builds the outline of the track in guest memory (game thread). False: no usable track data.
-bool build(uint32_t sectors, uint32_t count) {
+bool build(uint32_t sectors, uint32_t count, const std::vector<Box> &candidates) {
     std::vector<P2> world(count);   // (x, z)
     float minx = 1e30f, maxx = -1e30f, minz = 1e30f, maxz = -1e30f;
     for (uint32_t i = 0; i < count; i++) {
@@ -168,29 +224,35 @@ bool build(uint32_t sectors, uint32_t count) {
     if (maxx - minx < 1.f && maxz - minz < 1.f) return false;
     // The box and the turn of the map that show it largest (15-degree steps; unturned unless a turn
     // gains 10%). World x to the right and z up is the view from above (Direct3D's left-handed axes, y up).
-    const float pad = 6.f;   // for the line's width and the dots
+    float ext[12][4];
+    for (int step = 0; step < 12; step++) {
+        const float ang = static_cast<float>(step) * static_cast<float>(M_PI) / 12.f;
+        const float c = std::cos(ang), s = std::sin(ang);
+        float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f;
+        for (const P2 &p : world) {
+            const float u = p.x * c - p.y * s, v = p.x * s + p.y * c;
+            a0 = std::min(a0, u); a1 = std::max(a1, u); b0 = std::min(b0, v); b1 = std::max(b1, v);
+        }
+        ext[step][0] = a0, ext[step][1] = a1, ext[step][2] = b0, ext[step][3] = b1;
+    }
     float best_s = 0, best_a = 0;
-    int best_b = 0;
+    Box B{};
     float u0 = 0, u1 = 0, v0 = 0, v1 = 0;
-    for (int bi = 0; bi < 2; bi++) {
-        const Box &B = BOXES[bi];
-        const float bw = B.x1 - B.x0 - 2 * pad, bh = B.y1 - B.y0 - 2 * pad;
+    for (const Box &cand : candidates) {
+        const float bw = cand.x1 - cand.x0 - 2 * PAD, bh = cand.y1 - cand.y0 - 2 * PAD;
+        if (bw < 24.f || bh < 24.f) continue;
         float box_s = 0;
         for (int step = 0; step < 12; step++) {
-            const float ang = static_cast<float>(step) * static_cast<float>(M_PI) / 12.f;
-            const float c = std::cos(ang), s = std::sin(ang);
-            float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f;
-            for (const P2 &p : world) {
-                const float u = p.x * c - p.y * s, v = p.x * s + p.y * c;
-                a0 = std::min(a0, u); a1 = std::max(a1, u); b0 = std::min(b0, v); b1 = std::max(b1, v);
-            }
-            const float sc = std::min(bw / std::max(a1 - a0, 1.f), bh / std::max(b1 - b0, 1.f));
+            const float *e = ext[step];
+            const float sc = std::min(bw / std::max(e[1] - e[0], 1.f), bh / std::max(e[3] - e[2], 1.f));
             if (step != 0 && sc <= box_s * 1.1f) continue;
             box_s = sc;
-            if (sc > best_s) best_s = sc, best_a = ang, best_b = bi, u0 = a0, u1 = a1, v0 = b0, v1 = b1;
+            if (sc > best_s * 1.001f)
+                best_s = sc, best_a = static_cast<float>(step) * static_cast<float>(M_PI) / 12.f, B = cand, u0 = e[0], u1 = e[1],
+                v0 = e[2], v1 = e[3];
         }
     }
-    const Box &B = BOXES[best_b];
+    if (best_s <= 0) return false;
     const float c = std::cos(best_a), s = std::sin(best_a), sc = best_s;
     const float cx = (B.x0 + B.x1) * 0.5f, cy = (B.y0 + B.y1) * 0.5f;
     const float mu = (u0 + u1) * 0.5f, mv = (v0 + v1) * 0.5f;
@@ -200,6 +262,7 @@ bool build(uint32_t sectors, uint32_t count) {
     t.key_x = world[0].x, t.key_z = world[0].y;
     t.ax = sc * c, t.bx = -sc * s, t.ox = cx - sc * mu;
     t.ay = -sc * s, t.by = -sc * c, t.oy = cy + sc * mv;
+    t.box = B, t.scale = sc;
     const float mx = 0.05f * (maxx - minx) + 2000.f, mz = 0.05f * (maxz - minz) + 2000.f;
     t.minx = minx - mx, t.maxx = maxx + mx, t.minz = minz - mz, t.maxz = maxz + mz;
     auto proj = [&](P2 p) { return P2{t.ox + t.ax * p.x + t.bx * p.y, t.oy + t.ay * p.x + t.by * p.y}; };
@@ -264,9 +327,9 @@ bool build(uint32_t sectors, uint32_t count) {
     if (track.vb) retired.push_back({track.vb, g::issued()});
     track = t;
     log("3ds map: track of %u sectors at %08x: %zu points (%s), %zu vertices, %u indices; extent x %.0f..%.0f z %.0f..%.0f, "
-        "%s box, turned %.0f deg, %.5f px per unit\n",
+        "box %.0f,%.0f..%.0f,%.0f (%zu HUD boxes), turned %.0f deg, %.5f px per unit\n",
         count, sectors, pts.size(), closed ? "loop" : "open", v.size(), t.n_idx, minx, maxx, minz, maxz,
-        best_b ? "wide" : "tall", best_a * 180.f / static_cast<float>(M_PI), sc);
+        B.x0, B.y0, B.x1, B.y1, hud_boxes.size(), best_a * 180.f / static_cast<float>(M_PI), sc);
     return true;
 }
 
@@ -305,13 +368,13 @@ bool in_guest(uint32_t a, uint32_t bytes) {
 
 namespace n3ds_map {
 
-void snapshot_inner(Snap &s);
+void snapshot_inner(Snap &s, const Rect *hud, int nhud);
 
-void snapshot(Snap &s) {
+void snapshot(Snap &s, const Rect *hud, int nhud) {
     s = Snap{};
     if (!enabled()) return;
     const uint64_t t0 = svcGetSystemTick();
-    snapshot_inner(s);
+    snapshot_inner(s, hud, nhud);
     snap_ticks += svcGetSystemTick() - t0;
     static const bool stats = getenv("MOTORACER_GPU_STATS") || getenv("MOTORACER_PROF");
     if (stats && ++snap_n % 600 == 0) {
@@ -323,21 +386,56 @@ void snapshot(Snap &s) {
     }
 }
 
-void snapshot_inner(Snap &s) {
+void snapshot_inner(Snap &s, const Rect *hud, int nhud) {
     free_retired();
     const uint32_t sectors = RD32(TRACK), count = RD32(TRACK + 4);
     if (count < 8 || count > 20000 || !in_guest(sectors, count * SECTOR)) return;
     const float kx = rdf(sectors), kz = rdf(sectors + 8);
-    if (!track.ok || track.sectors != sectors || track.count != count || track.key_x != kx || track.key_z != kz) {
+    // The HUD's boxes (bottom screen). At a race start the groups appear over the first second (the
+    // gauges, then lap / time, TIME / POS growing as its lines come); the map is fitted once they have
+    // stayed the same for SETTLE race frames, and fitted again (same wait) when a group grows into it —
+    // hidden meanwhile — or when a fit 15% larger has become free.
+    constexpr int SETTLE = 45;
+    static int stable = 0;
+    std::vector<Box> now;
+    for (int i = 0; i < nhud; i++) now.push_back({hud[i].x0, hud[i].y0, hud[i].x1, hud[i].y1});
+    const bool hud_changed = now.size() != hud_boxes.size() ||
+                             (!now.empty() && memcmp(now.data(), hud_boxes.data(), now.size() * sizeof(Box)) != 0);
+    if (hud_changed) hud_boxes = now, stable = 0;
+    else if (stable < SETTLE) stable++;
+    const bool settled = stable >= SETTLE;
+    const bool same_track = track.ok && track.sectors == sectors && track.count == count && track.key_x == kx && track.key_z == kz;
+    bool overlap = false;
+    if (same_track)
+        for (const Box &b : hud_boxes) overlap |= hits(track.box, b);
+    if (!settled && (!same_track || overlap)) return;   // waiting for the HUD to settle: no map yet
+    bool refit = !same_track || overlap;
+    std::vector<Box> cands;
+    if (!refit && stable == SETTLE && hud_changed_since_fit) {
+        // a larger fit: only the scale matters, so try the free boxes with the current track's extent
+        cands = free_boxes(hud_boxes);
+        float best = 0;
+        const float ew = (track.box.x1 - track.box.x0 - 2 * PAD) / track.scale, eh = (track.box.y1 - track.box.y0 - 2 * PAD) / track.scale;
+        for (const Box &c : cands) best = std::max(best, std::min((c.x1 - c.x0 - 2 * PAD) / ew, (c.y1 - c.y0 - 2 * PAD) / eh));
+        refit = best > track.scale * 1.15f;
+        hud_changed_since_fit = false;
+    }
+    if (hud_changed) hud_changed_since_fit = true;
+    if (refit) {
         static uint32_t failed_sectors = 0, failed_count = 0;
         static float failed_x = 0, failed_z = 0;
-        if (failed_sectors == sectors && failed_count == count && failed_x == kx && failed_z == kz) return;   // tried: unusable
-        if (!build(sectors, count)) {
-            failed_sectors = sectors, failed_count = count, failed_x = kx, failed_z = kz;
+        static std::vector<Box> failed_hud;
+        if (failed_sectors == sectors && failed_count == count && failed_x == kx && failed_z == kz && failed_hud.size() == hud_boxes.size() &&
+            (hud_boxes.empty() || !memcmp(failed_hud.data(), hud_boxes.data(), hud_boxes.size() * sizeof(Box))))
+            return;   // tried: unusable (or no room)
+        if (cands.empty()) cands = free_boxes(hud_boxes);
+        if (!build(sectors, count, cands)) {
+            failed_sectors = sectors, failed_count = count, failed_x = kx, failed_z = kz, failed_hud = hud_boxes;
             track.ok = false;
             return;
         }
         failed_sectors = failed_count = 0;
+        hud_changed_since_fit = false;
     }
     s.outline = track.vb;
     s.outline_idx = track.ib;
