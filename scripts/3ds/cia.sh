@@ -15,11 +15,12 @@
 #                                   3d: a CGFX scene with the game's bike turning under the title logo
 #                                   (scripts/3ds/cgfx_banner.py, pycgfx from get_cia_tools.sh); the 2d
 #                                   banner when it cannot be made.
-#                                   !!! DANGER: the first 3d banner FROZE THE WHOLE CONSOLE on a New 3DS
-#                                   !!! the moment the title was highlighted (forced power-off). The
-#                                   !!! cause is unknown; the reworked layout loads on the owner's New
-#                                   !!! 3DS (2026-12-22), but changes since then may not have been on a
-#                                   !!! console. Use it only if you accept another hard power-off.
+#                                   !!! DANGER: two 3d banners (v1, v4) FROZE THE WHOLE CONSOLE on a
+#                                   !!! New 3DS the moment the title was highlighted (forced power-off).
+#                                   !!! v2 / v3 load. The likely cause (texture data not 128-byte
+#                                   !!! aligned) is fixed and the structure is v3's, checked
+#                                   !!! (cgfx_dump.py --proven), but v7 has not been on a console yet.
+#                                   !!! Use it only if you accept another hard power-off.
 #   N3DS_BANNER_ART=bike|plain      the 2d picture: the title logo and a bike (default) or the game
 #                                   icon on a dark band; bike=<speed|ktm|ktmpkt|speedpkt> picks the bike
 #                                   (also for 3d)

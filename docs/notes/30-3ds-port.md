@@ -131,7 +131,7 @@ nothing of the game is in the repository or a release.
   `speedpkt` 12.5), z -2, its height found by a search so that its lowest point
   over the whole turn (sampled every 3 degrees, all vertices) is on row 230; checked to stay below the
   logo (3 px), inside the width and clear of the hint corners, else no 3D banner. End-on it reaches
-  rows 121-230, side-on 121-217. Textures RGBA5551 (`TEX_FORMAT`; 5 bits a colour, the 1-bit colour
+  rows 121-230, side-on 121-217. Textures (v4; v7 is RGBA4, below) RGBA5551 (`TEX_FORMAT`; 5 bits a colour, the 1-bit colour
   key), ordered-dithered, colour bled into keyed texels; pycgfx itself writes RGBA5551 correctly (its
   swizzler), but no banner of ours with it has been on a console yet; `TEX_FORMAT = 'RGBA4'` is the
   proven fallback. Paint page 128x128 (256 showed little gain in the preview), wheel part 64x64:
@@ -151,6 +151,47 @@ nothing of the game is in the repository or a release.
   (dithered) textures, bilinear bike / nearest logo, lighting per vertex, culled back faces, the
   covered rows greyed. Not known until a console shows it: whether the HOME Menu honours emission (the bike would be
   darker) and the light direction as stored, and RGBA5551.
+  **Hardware, evening 2026-12-22: v4 FROZE THE WHOLE New 3DS again** (forced power-off). v3 -> v4
+  structurally (`cgfx_dump.py` on both): textures 2 -> 3 (`Logo` 256x128, `BikePaint` 128x128,
+  `BikeWheel` 64x64), RGBA4 -> RGBA5551, 64 -> 104 KiB of textures, materials 2 -> 3 (one texture each),
+  MaterialAnimation members 32 -> 48; values: emission 0 -> 0.58 / 1, light direction (0, 0, -1) ->
+  (0.45, -0.55, -0.70), light ambient 1 -> 0, smoothed normals, logo 12 -> 4 triangles; bones, meshes,
+  shaders, TEV, LUTs, alpha test, CANM, banner sound (CWAV byte-identical) unchanged. The texture data
+  offsets in the file: v2 / v3 0x12480 / 0x1a480, ClouDS 0x45f00 / 0x49f00, bannertool's flat template
+  (256x128 RGBA4, every flat banner) 0x1580: all multiples of 128; v1 0x11db0 / 0x31db0 and v4
+  0x12e60 / 0x22e60 / 0x2ae60: 48 and 96 mod 128. pycgfx aligns its IMAG blobs to 16 only, so v2 / v3
+  were 128-aligned by luck. Vertex and index buffers are 16-aligned (not 128) in all six files, working
+  or not, so they are not it. Suspects, most likely first: (1) texture data not 128-byte aligned
+  (the only difference that splits all six files: loaded / froze; Nintendo's tools align texture
+  images to 128); (2) RGBA5551 (only in v4; never in a banner that loaded); (3) a texture side of 256
+  (v1, v4; but the flat template's 256x128 loads, so not on its own); (4) a third texture (only v4;
+  ClouDS has 4 materials, 2 of them untextured, so material count alone is not it); (5) more texture
+  bytes (v1 256 KiB, v4 104 KiB vs 64 / 48 KiB); (6) the material / light values and smoothed normals:
+  floats into the same registers, very unlikely.
+  v7 (2026-12-22): back to v3's structure, with v4's look. `write_cgfx` is pycgfx's write with each
+  texture's data placed at a multiple of 128 bytes (same objects otherwise: checked, dump identical but
+  for offsets, texture bytes identical). Textures as v3: `LogoWheel` and `BikePaint`, 128x128 RGBA4
+  (dithered), materials `mt_logo` / `mt_paint`, meshes name / body / wheels (wheels on `mt_logo`, as v3).
+  The sharp logo still fits: one texel a pixel at 172x83 in the 128x128 atlas as two pieces (left 128
+  columns as is, the other 44 turned a quarter below it, a free row between; two quads), the wheel
+  page's part in the 44x44 corner left over (v3 had ~58x48, v4 64x64). `mt_logo` keeps emission 1 for
+  the logo, so the wheels' light (0.58 + 0.5 / 2) is baked into their texels. The light's ambient is
+  pycgfx's (1, 1, 1) again (as v3; the materials' ambient is 0, so it changes nothing). v3 -> v7 in
+  the dump: values only (material colours, light direction, the logo's vertices / uvs, smoothed
+  normals, the world bone's position, CGFX size) and the texture offsets now 128-aligned.
+  `cgfx_dump.py --proven` / `cgfx_dump.proven()` compares a CGFX with `PROVEN` (what has loaded on a
+  console) and `cgfx_banner.py` refuses (flat banner) any CGFX outside it: model COMMON; at most 2
+  textures, RGBA4, at most 128 a side, at most 64 KiB, data 128-aligned; at most 4 materials, one
+  texture each, DefaultShader, fragment lighting flags 0; at most 4 meshes; one directional light;
+  bones Scene root -> COMMON -> name (the only Y billboard), world; one skeletal CANM `COMMON`, no
+  other animations; no skinning; at most 512 KiB. It accepts v3 and ClouDS and rejects v1, v4 and an
+  unaligned v7.
+  Proven safe on hardware: that structure (v2, v3, ClouDS), RGBA4 128x128 / 128x64, 2 textures, 2 (4)
+  materials, 3 (4) meshes, 128-aligned texture data, a stereo PCM16 CWAV, rigid bone CANM over 720
+  frames. Froze: v1, v4 (the shared factor: unaligned texture data). Not on a console yet: RGBA5551, a
+  256-px texture in a pycgfx file, 3 textures, non-zero emission, a light direction other than
+  (0, 0, -1), light ambient 0, and v7 as a whole. If v7 loads, alignment is confirmed as the likely
+  cause and the others can be tried one at a time (widening `PROVEN` only after each loads).
 - Banner sound: `home_assets.py sound` takes a sample out of `data/SFX.BKF` (250 RIFF WAVs: u32 count,
   44-byte entries of name[36] + offset + size; a file starting with `r` has its 0x24-byte header, its
   8-byte data chunk header and its PCM each scrambled, byte i lowered by `((0xF8 - i) << 2) & 0xFF`;

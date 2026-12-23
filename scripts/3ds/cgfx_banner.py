@@ -11,24 +11,29 @@ instead of a glTF file and that package, this script hands it the same object mo
 banner (makebanner -ci), as it does with its own flat CGFX. [preview.png]: four points of the turn as
 the HOME Menu should show them (software render, see preview()).
 
-WARNING: the first layout of this banner FROZE THE WHOLE CONSOLE on a New 3DS (2026-12-22: a turning
-"world" mesh bone with two meshes, two 256x256 textures, a mono banner sound) as soon as the title was
-highlighted; only a forced power-off got out of it. The layout was then brought to the structure of
-the one pycgfx banner known to work on hardware (ClouDS Music's banner.cgfx); that one (v2, v3) loads
-on the owner's New 3DS. Keep the structure below when changing the art.
+WARNING: two layouts of this banner FROZE THE WHOLE CONSOLE on a New 3DS as soon as the title was
+highlighted (only a forced power-off got out): v1 (two 256x256 textures, other bones) and v4 (three
+RGBA5551 textures, one 256x128). v2 and v3 load. The one thing both frozen files have and none of the
+four that loaded (v2, v3, ClouDS Music's pycgfx banner, bannertool's flat one) has: texture data not
+at a multiple of 128 bytes in the file (pycgfx aligns to 16; v2 / v3 were 128-aligned by luck). So
+this writes the textures 128-aligned (write_cgfx) and keeps v3's structure exactly (v7): two 128x128
+RGBA4 textures, two materials, three meshes, one light; only values differ from v3. The written CGFX
+must pass cgfx_dump.proven() (the structure that has loaded on a console), or there is no 3D banner.
 
 Scene, in the HOME Menu banner camera's space (pycgfx's banner-camera.gltf: at (0, 1, 44.786), looking
 down -z, 30 degree vertical field of view, 5:3, so about 40 x 24 units at z = 0; a hardware photo of v2
 matched this projection to a pixel), the bones as in ClouDS Music's banner:
 Scene root -> COMMON -> name, world -> body, wheels:
-- "name": the title logo as one quad with its own texture, the whole logo drawn at the size it has on
-  the screen (LOGO_PX wide, one texel per pixel, nearest sampling, edges on pixel boundaries), its
-  placement baked into the vertices, the bone at identity and a Y-axis billboard (as in ClouDS Music's
-  and Nintendo's banners); a little in front of z = 0, so it comes out of the screen with the 3D slider;
+- "name": the title logo, drawn at the size it has on the screen (LOGO_PX wide, one texel per pixel,
+  edges on pixel boundaries) and packed into the 128x128 atlas with the wheels in two pieces (Atlas),
+  so two quads; its placement baked into the vertices, the bone at identity and a Y-axis billboard (as
+  in ClouDS Music's and Nintendo's banners); a little in front of z = 0, so it comes out of the screen
+  with the 3D slider;
 - "world": empty and still, at the bike's place (fit_bike: as low as the visible area allows);
-- "body" / "wheels": the bike's triangles textured from the paint page / the wheel page, one mesh
-  each, each turned about its vertical axis by the CANM (one turn in TURN_SECONDS, looping), rigid
-  bone transforms (ordinary Transform members, as ClouDS Music's).
+- "body" / "wheels": the bike's triangles textured from the paint page (BikePaint, mt_paint) / the
+  wheel page's part in the atlas (LogoWheel, mt_logo, as in v3), one mesh each, each turned about its
+  vertical axis by the CANM (one turn in TURN_SECONDS, looping), rigid bone transforms (ordinary
+  Transform members, as ClouDS Music's).
 The visible area (measured on that photo): the HOME Menu draws the banner only on rows 29-234 of the
 400x240 top screen, the status bar is above that, and the camera / Y and L+R hints cover the bottom
 corners (x < 80 and x >= 320 from row 217). Everything is kept inside it with a margin, the bike at
@@ -36,14 +41,16 @@ every angle of its turn (end-on, its near end comes closer and lower).
 Lighting (the HOME Menu's fragment lighting with this file's light "TheLight" and the material colours):
 colour = texture x min(1, emission + diffuse x max(0, N.L)). The game's textures already carry their
 shading, so the bike gets a high base (emission) and a gentle key light from the upper front left, with
-smoothed normals (CREASE_DEGREES); the logo has emission 1 (its texture as it is).
+smoothed normals (CREASE_DEGREES); mt_logo has emission 1 (the logo as it is; the wheels' share of the
+light is baked into their texels, WHEEL_SHADE).
 What the HOME Menu is known to need or to choke on (ClouDS Music's convert_banner_cgfx.py, the GBAtemp
 3D banner guide, pycgfx): the model and the skeletal animation both named COMMON; rigid meshes only
 (soft skinning froze the HOME Menu on hardware although Azahar drew it); each mesh's mesh_node_name
-set; textures at most 256 px and not RGBA8 (broken there); the CGFX at most 512 KiB; matte materials
-(pycgfx's specular term washes the textures out). All of that is done and checked here;
-scripts/3ds/cgfx_dump.py prints the result for a comparison with a known-good banner.
-Exits with status 2 when something is missing (the caller then makes the flat banner).
+set; texture data 128-byte aligned; RGBA4 textures at most 128 px (see cgfx_dump.PROVEN); the CGFX at
+most 512 KiB; matte materials (pycgfx's specular term washes the textures out). All of that is done and
+checked here; scripts/3ds/cgfx_dump.py prints the result for a comparison with a known-good banner.
+Exits with status 2 when something is missing or the CGFX is not of the proven structure (the caller
+then makes the flat banner).
 """
 import importlib
 import io
@@ -82,13 +89,16 @@ CREASE_DEGREES = 50.0    # neighbouring faces closer than this share a smoothed 
 
 # --- textures -----------------------------------------------------------------------------------------------
 MAX_CGFX = 0x80000       # the HOME Menu does not load a larger CGFX
-LOGO_TEX = (256, 128)    # the logo picture (LOGO_PX wide) in its top left corner
-PAINT_TEX = 128          # the bike's paint page, square (the game's is 256: little gain on the screen, and
-                         # the banner that froze had two 256x256 textures; v3's 128 loads)
-WHEEL_TEX = 64           # the part of the wheel page the bike uses
-TEX_FORMAT = 'RGBA5551'  # 5 bits a colour (RGBA4 has 4) and the 1-bit colour key; dithered
-BIKE_NODES = (('body', 'paint'), ('wheels', 'wheel'))   # rigid mesh nodes of the bike: (name, texture)
+# v7: exactly v3's proven set (see the module comment and cgfx_dump.PROVEN)
+TEX = 128                # both textures 128x128, as v3 (and ClouDS Music): 64 KiB in all
+TEX_FORMAT = 'RGBA4'     # the only format any banner that loaded on a console used; dithered
+# the atlas ("LogoWheel", material mt_logo: the logo and the wheels, as v3): the logo at one texel a
+# pixel in two pieces (class Atlas), the wheel page's part in the corner left over
 WHEEL_BOX = (256 + 136, 154, 512, 256)      # banner_scene's atlas: where the wheel page's part is
+# mt_logo has emission 1 for the logo, so the wheels' lighting is baked into their texels: the bike
+# material's mean (emission + diffuse x 1/2)
+WHEEL_SHADE = BIKE_EMISSION + BIKE_DIFFUSE * 0.5
+BIKE_NODES = (('body', 'paint'), ('wheels', 'wheel'))   # rigid mesh nodes of the bike: (name, texels)
 
 
 class G:
@@ -109,8 +119,7 @@ class GltfShim:
         self.pictures = {}
         self.model = G(scene=0, scenes=[G(nodes=[])], nodes=[], meshes=[], materials=[],
                        accessors=[], bufferViews=[], buffers=[G(uri=None)], images=[], textures=[],
-                       samplers=[G(magFilter=9729, minFilter=9729, wrapS=33071, wrapT=33071),
-                                 G(magFilter=9728, minFilter=9728, wrapS=33071, wrapT=33071)],
+                       samplers=[G(magFilter=9729, minFilter=9729, wrapS=33071, wrapT=33071)],
                        skins=[], animations=None, extensionsUsed=None)
 
     def get_glb_resource(self):
@@ -130,12 +139,12 @@ class GltfShim:
                                       count=len(values), type=kind))
         return len(self.model.accessors) - 1
 
-    def texture(self, name, image, nearest=False):
+    def texture(self, name, image):
         buf = io.BytesIO()
         image.save(buf, 'PNG')
         self.pictures[name] = image
         self.model.images.append(G(name=name, bufferView=self.view(buf.getvalue()), mimeType='image/png'))
-        self.model.textures.append(G(source=len(self.model.images) - 1, sampler=1 if nearest else 0))
+        self.model.textures.append(G(source=len(self.model.images) - 1, sampler=0))
         return len(self.model.textures) - 1
 
 
@@ -260,27 +269,60 @@ def fit_bike(bike, logo_box):
 
 
 # --- textures -----------------------------------------------------------------------------------------------
+class Atlas:
+    """Where things are in the TEX x TEX LogoWheel texture. The logo at one texel a pixel in two pieces:
+    A, its left TEX columns, at (0, 0) as they are; B, the rest, turned a quarter counter-clockwise, at
+    (0, logo height + 1) (a free row between). The wheel slot: the corner right of B and below A (a free
+    column from B)."""
+    def __init__(self, logo_size):
+        w, h = logo_size
+        self.logo_size = logo_size
+        self.a_w = min(w, TEX)
+        self.b_w = w - self.a_w
+        self.b_y = h + 1
+        if h > TEX or (self.b_w and (self.b_y + self.b_w > TEX or h + 1 > TEX)):
+            raise RuntimeError(f'logo {logo_size} does not fit the {TEX}x{TEX} atlas')
+        self.wheel = ((h + 1) if self.b_w else 0, self.b_y, TEX, TEX)
+        if self.wheel[2] - self.wheel[0] < 32 or self.wheel[3] - self.wheel[1] < 32:
+            raise RuntimeError(f'no room for the wheels in the atlas ({self.wheel})')
+
+    def logo_quads(self):
+        """[(logo box (x0, y0, x1, y1) in logo pixels, the atlas texel positions of its corners
+        (x0, y0), (x0, y1), (x1, y1), (x1, y0))]."""
+        w, h = self.logo_size
+        quads = [((0, 0, self.a_w, h), [(0, 0), (0, h), (self.a_w, h), (self.a_w, 0)])]
+        if self.b_w:
+            def t(x, y):            # turned a quarter: logo (a_w + x, y) -> atlas (y, b_y + b_w - x)
+                return (y, self.b_y + self.b_w - (x - self.a_w))
+            quads.append(((self.a_w, 0, w, h), [t(self.a_w, 0), t(self.a_w, h), t(w, h), t(w, 0)]))
+        return quads
+
+
 def textures(scene, pages):
-    """{'logo': (picture, nearest), 'paint': ..., 'wheel': ...}, dithered to TEX_FORMAT; and the logo's size."""
+    """{'atlas': the logo and the wheels, 'paint': the paint page}, dithered to TEX_FORMAT; the logo's size;
+    the Atlas."""
     bits = {'RGBA5551': 5, 'RGBA4': 4}[TEX_FORMAT]
     logo, _ = banner_scene.logo_picture(pages, LOGO_PX)
-    if logo.width > LOGO_TEX[0] or logo.height > LOGO_TEX[1]:
-        raise RuntimeError(f'logo {logo.size} larger than its texture {LOGO_TEX}')
-    sheet = Image.new('RGBA', LOGO_TEX, (0, 0, 0, 0))
-    sheet.paste(logo, (0, 0))
-    paint = scene.atlas.crop((0, 0, 256, 256))
-    if PAINT_TEX != 256:
-        paint = paint.convert('RGBa').resize((PAINT_TEX, PAINT_TEX), Image.LANCZOS).convert('RGBA')
-    wheel = scene.atlas.crop(WHEEL_BOX).convert('RGBa').resize((WHEEL_TEX, WHEEL_TEX), Image.LANCZOS)
-    wheel = wheel.convert('RGBA')
+    at = Atlas(logo.size)
+    sheet = Image.new('RGBA', (TEX, TEX), (0, 0, 0, 0))
+    sheet.paste(logo.crop((0, 0, at.a_w, logo.height)), (0, 0))
+    if at.b_w:
+        sheet.paste(logo.crop((at.a_w, 0, logo.width, logo.height)).transpose(Image.Transpose.ROTATE_90),
+                    (0, at.b_y))
+    wx0, wy0, wx1, wy1 = at.wheel
+    wheel = scene.atlas.crop(WHEEL_BOX).convert('RGBa').resize((wx1 - wx0, wy1 - wy0), Image.LANCZOS)
+    r, g, b, a = wheel.convert('RGBA').split()
+    shade = lambda v: min(255, int(v * WHEEL_SHADE + 0.5))   # noqa: E731
+    sheet.paste(Image.merge('RGBA', (r.point(shade), g.point(shade), b.point(shade), a)), (wx0, wy0))
+    paint = scene.atlas.crop((0, 0, 256, 256)).convert('RGBa').resize((TEX, TEX), Image.LANCZOS)
     out = {}
-    for name, im, nearest in (('logo', sheet, True), ('paint', paint, False), ('wheel', wheel, False)):
+    for name, im in (('atlas', sheet), ('paint', paint.convert('RGBA'))):
         im = im.copy()
         im.putalpha(im.getchannel('A').point(lambda v: 255 if v >= 128 else 0))
         im = banner_scene.dither(im, bits)
         # colour of the keyed-out texels: their neighbours' (bilinear sampling at an edge mixes them in)
-        out[name] = (_bleed(im), nearest)
-    return out, logo.size
+        out[name] = _bleed(im)
+    return out, logo.size, at
 
 
 def _pixels(im):
@@ -317,28 +359,36 @@ def _bleed(im):
     return out
 
 
-def tex_uv(kind, u, v):
-    """Atlas texel position -> glTF uv (v from the top) of that texture."""
+def tex_texel(atlas, kind, u, v):
+    """The game atlas's texel position (u, v) -> (texture, texel position in it): the paint page or the
+    atlas's wheel slot."""
     if kind == 'paint':
-        return u / 256.0, v / 256.0
+        return 'paint', (u * TEX / 256.0, v * TEX / 256.0)
     x0, y0, x1, y1 = WHEEL_BOX
-    return (u - x0) / (x1 - x0), (v - y0) / (y1 - y0)
+    sx0, sy0, sx1, sy1 = atlas.wheel
+    return 'atlas', (sx0 + (u - x0) / (x1 - x0) * (sx1 - sx0), sy0 + (v - y0) / (y1 - y0) * (sy1 - sy0))
+
+
+def logo_point(logo_quad, logo_size, x, y):
+    """A point of the logo picture (pixels from its top left) -> banner space, on the logo plane."""
+    x0, y0, x1, y1 = logo_quad
+    return (x0 + (x1 - x0) * x / logo_size[0], y0 + (y1 - y0) * y / logo_size[1], LOGO_Z)
 
 
 # --- the glTF object model ----------------------------------------------------------------------------------
-def build_gltf(bike, tex, logo_quad, logo_size, center):
+def build_gltf(bike, tex, atlas, logo_quad, center):
     """The scene as a glTF object model, laid out like the hardware-tested ClouDS Music banner: an empty
     COMMON root node; under it the logo node "name" (first) and an empty, unanimated "world" node at
     the bike's place; under "world" one rigid mesh node per texture ("body": the paint page,
     "wheels": the wheel page), the nodes the animation turns. One mesh and one material per node, so
-    every SOBJ mesh has its own name and bone."""
+    every SOBJ mesh has its own name and bone. Two materials and textures, as v3: mt_logo (LogoWheel: the
+    logo and the wheels) and mt_paint (BikePaint)."""
     g = GltfShim()
     mats = {}
-    for name in ('logo', 'paint', 'wheel'):
-        picture, nearest = tex[name]
-        index = g.texture({'logo': 'Logo', 'paint': 'BikePaint', 'wheel': 'BikeWheel'}[name], picture, nearest)
+    for name, tname, mname in (('atlas', 'LogoWheel', 'mt_logo'), ('paint', 'BikePaint', 'mt_paint')):
+        index = g.texture(tname, tex[name])
         g.model.materials.append(G(
-            name='mt_' + name, alphaMode='MASK', alphaCutoff=0.5, doubleSided=True,
+            name=mname, alphaMode='MASK', alphaCutoff=0.5, doubleSided=True,
             pbrMetallicRoughness=G(baseColorTexture=G(index=index, texCoord=0), roughnessFactor=1.0,
                                    metallicFactor=0.0)))
         mats[name] = len(g.model.materials) - 1
@@ -356,26 +406,29 @@ def build_gltf(bike, tex, logo_quad, logo_size, center):
         g.model.meshes.append(G(name=name, primitives=[prim]))
         return node(name, mesh=len(g.model.meshes) - 1)
 
-    # the logo: one quad facing the camera, texel corners on pixel corners
-    x0, y0, x1, y1 = logo_quad
-    tw, th = LOGO_TEX
-    u1, v1 = logo_size[0] / tw, logo_size[1] / th
-    corners = [((x0, y0, LOGO_Z), (0.0, 0.0)), ((x0, y1, LOGO_Z), (0.0, v1)),
-               ((x1, y1, LOGO_Z), (u1, v1)), ((x1, y0, LOGO_Z), (u1, 0.0))]
-    quad = [corners[i] for i in (0, 1, 2, 0, 2, 3)]          # counter-clockwise seen from the camera
-    logo = mesh_node('name', 'logo', [p for p, _ in quad], [(0.0, 0.0, 1.0)] * 6, [t for _, t in quad])
+    # the logo: a quad a piece, facing the camera, texel corners on pixel corners
+    pos, uv = [], []
+    for (bx0, by0, bx1, by1), texels in atlas.logo_quads():
+        pts = [logo_point(logo_quad, atlas.logo_size, x, y)
+               for x, y in ((bx0, by0), (bx0, by1), (bx1, by1), (bx1, by0))]
+        for i in (0, 1, 2, 0, 2, 3):                           # counter-clockwise seen from the camera
+            pos.append(pts[i])
+            uv.append((texels[i][0] / TEX, texels[i][1] / TEX))
+    logo = mesh_node('name', 'atlas', pos, [(0.0, 0.0, 1.0)] * len(pos), uv)
 
     parts = []
     for name, kind in BIKE_NODES:
-        pos, nrm, uv = [], [], []
+        pos, nrm, uv, texture = [], [], [], None
         for pts, uvs, normals, k in bike.tris:
             if k != kind:
                 continue
             pos += pts
             nrm += normals
-            uv += [tex_uv(kind, u, v) for u, v in uvs]
+            for u, v in uvs:
+                texture, (tu, tv) = tex_texel(atlas, kind, u, v)
+                uv.append((tu / TEX, tv / TEX))
         if pos:
-            parts.append(mesh_node(name, kind, pos, nrm, uv))
+            parts.append(mesh_node(name, texture, pos, nrm, uv))
     if not parts:
         raise RuntimeError('no bike triangles')
     world = node('world', children=parts, translation=center)
@@ -398,6 +451,58 @@ def load_pycgfx(root):
     sys.modules['gltflib'] = shim
     sys.path.insert(0, os.path.abspath(root))
     return importlib.import_module('main')
+
+
+TEX_ALIGN = 128          # texture data offsets in the file (see write_cgfx)
+
+
+def write_cgfx(cg):
+    """pycgfx's write(), but with every texture's data at a multiple of TEX_ALIGN bytes from the start of
+    the file. pycgfx aligns its IMAG blobs (vertex and index buffers, textures) to 16 only. Every banner
+    that has loaded on a console has its texture data 128-aligned (v2 / v3 by luck, ClouDS Music,
+    bannertool's flat template; Nintendo's tools align texture images to 128), both that froze the
+    console had it at 48 / 96 mod 128 (v1, v4); the buffers are 16-aligned in all of them."""
+    from collections import OrderedDict
+    from cgfx.shared import StringTable
+
+    textures = {StringTable.correct(cg.data.textures[n].pixel_based_image.data) for n in cg.data.textures}
+
+    class AlignedImag(StringTable):
+        def prepare(self, offset):
+            self.offset = offset
+            pos, table = 0, OrderedDict()
+            for blob in self.table:                       # the order pycgfx added them in
+                if blob in textures:
+                    pos += -(offset + pos) % TEX_ALIGN
+                table[blob] = pos
+                pos += len(blob)
+            self.table, self.total = table, pos
+            self.padding = (-(offset + self.total) % 16) ^ 8   # pycgfx's tail padding
+            self.total += self.padding
+            return offset + self.total
+
+        def write(self):
+            out = bytearray()
+            for blob, pos in self.table.items():
+                out += b'\0' * (pos - len(out)) + blob
+            return bytes(out) + b'\0' * (self.total - len(out))
+
+    # pycgfx main.write(), with the IMAG table above
+    strings, imag = StringTable(), AlignedImag()
+    offset = cg.prepare(0, strings, imag)
+    offset = strings.prepare(offset)
+    cg.data.section_size = offset - cg.data.offset
+    if not imag.empty():
+        cg.header.nr_blocks = 2
+        offset += 8                                       # the IMAG header
+    offset = imag.prepare(offset)
+    cg.header.file_size = offset
+    data = cg.write(strings, imag) + strings.write()
+    if not imag.empty():
+        data += b'IMAG' + imag.size().to_bytes(4, 'little') + imag.write()
+    if len(data) != offset:
+        raise RuntimeError(f'CGFX writer: {len(data)} bytes written, {offset} laid out')
+    return data
 
 
 def _const_curve(value, frames):
@@ -424,7 +529,7 @@ class Banner:
     def __init__(self, game_dir, bike_name=banner_scene.DEFAULT_BIKE):
         self.scene = banner_scene.build_scene(game_dir, bike_name)
         pages = banner_scene.bkf(game_dir, 'PAGES.BKF')
-        self.tex, self.logo_size = textures(self.scene, pages)
+        self.tex, self.logo_size, self.atlas = textures(self.scene, pages)
         self.logo_quad, self.logo_box = layout(self.logo_size)
         length = BIKE_LENGTH
         while True:
@@ -447,13 +552,13 @@ class Banner:
         from cgfx.sobj import BillboardMode
         from cgfx.txob import TextureFormat
 
-        gltf = build_gltf(self.bike, self.tex, self.logo_quad, self.logo_size, self.center)
+        gltf = build_gltf(self.bike, self.tex, self.atlas, self.logo_quad, self.center)
         cg = pyc.convert_gltf(gltf)
         model = cg.data.models['COMMON']
         if model is None:
             raise RuntimeError('no COMMON model')
 
-        # textures as dithered here, in TEX_FORMAT (pycgfx makes RGBA4 of every picture)
+        # textures as dithered here, in TEX_FORMAT (pycgfx makes RGBA4 of every picture, undithered)
         fmt = TextureFormat[TEX_FORMAT]
         for name, picture in gltf.pictures.items():
             txob = cg.data.textures[name]
@@ -489,7 +594,7 @@ class Banner:
         if light is None:
             raise RuntimeError('no light')
         light.position_or_direction = Vector3(*_unit(LIGHT_DIRECTION))
-        light.ambient = ColorFloat(0, 0, 0, 1)
+        # (its ambient stays pycgfx's (1, 1, 1), as in v3 and ClouDS; the materials' ambient is 0)
 
         # rigid meshes, each bound to its bone by name; no skinning anywhere
         nodes = ('name',) + tuple(n for n, _ in BIKE_NODES)
@@ -534,27 +639,32 @@ class Banner:
             anim.member_animations_data.add(bone.bone_path, bone)
         cg.data.skeletal_animations.add(anim.name, anim)
 
-        data = pyc.write(cg)
+        data = write_cgfx(cg)
         if len(data) > MAX_CGFX:
             raise RuntimeError(f'CGFX too large ({len(data)} bytes, at most {MAX_CGFX})')
+        # only a structure that has loaded on a console (cgfx_dump.PROVEN); else no 3D banner
+        import cgfx_dump
+        deviations = cgfx_dump.proven(data)
+        if deviations:
+            raise RuntimeError('not the hardware-proven structure: ' + '; '.join(deviations))
         return data
 
     # --- preview ------------------------------------------------------------------------------------------
     def preview(self, yaw_deg, background=None, ss=3):
         """The top screen as the HOME Menu should draw the banner at one point of the turn: the stored
-        (dithered) textures, bilinear for the bike and nearest for the logo, the lighting above per
-        vertex (the GPU's is per pixel), back faces culled with the normals of the visible side (what
-        pycgfx's double-sided copies do), and the rows outside the visible area and the hints greyed."""
+        (dithered) textures, bilinear (the one sampler, as v3), the lighting above per vertex (the GPU's
+        is per pixel; mt_logo, the logo and the wheels, at 1: emission 1), back faces culled with the
+        normals of the visible side (what pycgfx's double-sided copies do), and the rows outside the
+        visible area and the hints greyed."""
         W, H = SCREEN
         bg = background.convert('RGB').resize(SCREEN) if background else banner_scene.backdrop(W, H)
         tris = []
-        lx0, ly0, lx1, ly1 = self.logo_quad
-        u1, v1 = self.logo_size
-        ql = [(lx0, ly0), (lx0, ly1), (lx1, ly1), (lx1, ly0)]
-        tl = [(0, 0), (0, v1), (u1, v1), (u1, 0)]
-        for a, b, c in ((0, 1, 2), (0, 2, 3)):
-            pts = [project((ql[i][0], ql[i][1], LOGO_Z)) for i in (a, b, c)]
-            tris.append((pts, [tl[i] for i in (a, b, c)], [1.0] * 3, 'logo'))
+        for (bx0, by0, bx1, by1), texels in self.atlas.logo_quads():
+            ql = [logo_point(self.logo_quad, self.logo_size, x, y)
+                  for x, y in ((bx0, by0), (bx0, by1), (bx1, by1), (bx1, by0))]
+            for a, b, c in ((0, 1, 2), (0, 2, 3)):
+                tris.append(([project(ql[i]) for i in (a, b, c)], [texels[i] for i in (a, b, c)], [1.0] * 3,
+                             'atlas'))
         yaw = math.radians(yaw_deg)
         light = _unit(LIGHT_DIRECTION)
         to_light = tuple(-c for c in light)
@@ -567,13 +677,11 @@ class Banner:
             shade = []
             for n in normals:
                 n = turn(n, yaw)
-                shade.append(min(1.0, BIKE_EMISSION + BIKE_DIFFUSE * max(0.0, sign * _dot(n, to_light))))
-            sx = self.tex[kind][0].width / (256 if kind == 'paint' else WHEEL_BOX[2] - WHEEL_BOX[0])
-            sy = self.tex[kind][0].height / (256 if kind == 'paint' else WHEEL_BOX[3] - WHEEL_BOX[1])
-            ox, oy = (0, 0) if kind == 'paint' else WHEEL_BOX[:2]
-            tris.append(([project(q) for q in wp], [((u - ox) * sx, (v - oy) * sy) for u, v in uvs], shade,
-                         kind))
-        im = _rasterize(tris, {k: v[0] for k, v in self.tex.items()}, bg, ss)
+                shade.append(1.0 if kind == 'wheel' else
+                             min(1.0, BIKE_EMISSION + BIKE_DIFFUSE * max(0.0, sign * _dot(n, to_light))))
+            texels = [tex_texel(self.atlas, kind, u, v) for u, v in uvs]
+            tris.append(([project(q) for q in wp], [t for _, t in texels], shade, texels[0][0]))
+        im = _rasterize(tris, self.tex, bg, ss)
         # what the HOME Menu covers
         px = im.load()
         for y in range(H):
@@ -587,14 +695,13 @@ class Banner:
 
 def _rasterize(tris, pics, bg, ss):
     """tris: (screen points (x, y, distance), texel uvs, vertex shades, texture); perspective-correct
-    texturing, z-buffer, alpha test; the logo nearest, the bike bilinear (clamped)."""
+    texturing, z-buffer, alpha test, bilinear (clamped)."""
     W, H = bg.width * ss, bg.height * ss
     zb = [math.inf] * (W * H)
     out = _pixels(bg.resize((W, H), Image.NEAREST))
     loaded = {k: (p.load(), p.width, p.height) for k, p in pics.items()}
     for pts, uvs, shades, kind in tris:
         tex, tw, th = loaded[kind]
-        nearest = kind == 'logo'
         (x0, y0, d0), (x1, y1, d1), (x2, y2, d2) = [(p[0] * ss, p[1] * ss, p[2]) for p in pts]
         area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
         if abs(area) < 1e-9:
@@ -619,10 +726,7 @@ def _rasterize(tris, pics, bg, ss):
                     continue
                 u = (p0 * uvs[0][0] + p1 * uvs[1][0] + p2 * uvs[2][0]) / s
                 v = (p0 * uvs[0][1] + p1 * uvs[1][1] + p2 * uvs[2][1]) / s
-                if nearest:
-                    c = tex[min(tw - 1, max(0, int(u))), min(th - 1, max(0, int(v)))]
-                else:
-                    c = _bilinear(tex, tw, th, u - 0.5, v - 0.5)
+                c = _bilinear(tex, tw, th, u - 0.5, v - 0.5)
                 if c[3] < 128:
                     continue
                 zb[i] = z
