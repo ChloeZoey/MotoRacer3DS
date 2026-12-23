@@ -312,6 +312,36 @@ session menu".
   the session page then stays empty and New game fails (Open returns an error to the game). What the
   game shows for that, and which of the calls fails on a console, is untested.
 
+## Race speed in the two-emulator test (QA R8, 2026-12-22)
+QA: in `link_test.sh` races with "ZR held on both" the bikes crept at 2-3 units per fixed step in 2nd
+gear (a single race with A / ZR: ~150 with the warp), the map dot barely moved in 55 s.
+- Cause: the test, not the game or the port. The default `HOST_HID` / `JOIN_HID` scripts ended with
+  `+ZR`, and `MOTORACER_FAKE_HID` gave the real HID state back as soon as its script ended, so ZR was
+  let go in the same poll (`input: fake HID +ZR` and `script done` on consecutive lines). The host's two
+  A taps in the race (its Start presses) were all the throttle it got, hence the slow roll; the client
+  had none. The single-race test holds ZR with `+ZR 45000 -ZR`, so it never showed.
+- Ruled out with a per-step dump of the race state (dev patch, not kept): the game's network race
+  simulates the own bike from the pad like a single race. `0x47e12a` (the bike loop in a network race,
+  `[0x4dbffc]` = 0) steps the bike whose slot holds the own DPID (`0x457050`) with its inputs
+  (`0x45d540`, player step since its +8 flag is set at `0x47c094`), the host also its computer bikes, and
+  every other bike from the received states (`0x45e940`). Host: own slot 1, `[0x4ea4c0]` = `[0x4dc0fc]` =
+  `[0x508834]` = 1, bike 1 controller type 2 (JOYSTICK) and joystick 0, so `0x4116f0` reads the pad for it
+  (`0x411b30`); client: the same with slot 2. Bike count `[0x509bac]` = 3. The 30 Hz step gate runs as in
+  single races (one input read and one state message 0x66 per step): there is no lockstep wait. The
+  joystick state (`0x51bd04`) stayed 0 after `+ZR`: no button reached `joyGetPosEx`.
+- Fix (`sdl_3ds.cpp`): a fake-HID script that ends with buttons (or the Circle Pad) held keeps holding
+  them (`input: MOTORACER_FAKE_HID script done, buttons held to the end`). No game or session change.
+- Verified (build of this change, two Azahar instances, Speed Bay):
+  - no warp, `MOTORACER_LAPS=1`, ZR held, no steering: median 87 (host) / 99 (client) units per step once
+    moving over ~4100 steps; speedometers 81-150 km/h in 2nd-3rd gear, both bikes around the map
+    (they graze the walls without steering, so a lap took over 2 minutes);
+  - with `MOTORACER_WARP=12 MOTORACER_LAPS=1` on both: carried 95 / 110 steps after ZR, the host's race
+    ended 416 steps after ZR (single race with the same warp: 376 from the start), and both screens
+    showed the podium page.
+- `qa.sh link_uds` now wants `buttons held to the end` and a median of at least 40 units per step.
+- Console: a two-console race with real throttle and steering is still to be played (UDS timing,
+  "What remains" 1).
+
 ## What remains
 1. **Two consoles.** What only hardware shows: UDS timing (how long a real `udsScanBeacons` blocks, so
    how fast the Games list fills), range, the wireless switch / sleep / HOME behaviour above, and the

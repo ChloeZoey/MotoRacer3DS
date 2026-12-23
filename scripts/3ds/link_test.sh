@@ -32,7 +32,7 @@ GAME=${GAME_DIR:-$HOME/.local/share/MotoRacerRecomp/game}
 # join RIGHT A START (adds a B: the riders differ); main menu RIGHT RIGHT A (Play Link, straight to the
 # session page on the 3DS) 64-67; session page: host A (New game) 85, join A (Join: the cursor moves
 # there once the host's game is listed) 98; lobby: join A (Validate) 111, host A (Start) 120-126; race
-# loaded about 140: both hold ZR.
+# loaded about 140: both hold ZR (a script that ends with a button held keeps it held: sdl_3ds.cpp).
 HOST_HID=${HOST_HID:-"40000 A 12000 START 12000 RIGHT 1500 RIGHT 1500 A 18000 A 35000 A 3000 A 3000 A 17000 +ZR"}
 JOIN_HID=${JOIN_HID:-"40000 A 12000 RIGHT 500 A 500 START 11000 RIGHT 1500 RIGHT 1500 A 31000 A 13000 A 27000 +ZR"}
 

@@ -93,14 +93,14 @@ int16_t stick(int v) { return static_cast<int16_t>(std::clamp(v * 32767 / 150, -
 
 // MOTORACER_FAKE_HID="3000 A 500 +ZR 2000 -ZR CL 400 START": waits (numbers, ms), taps (80 ms),
 // presses (+) and releases (-) of 3DS buttons, replacing the real HID state while the script runs
-// (it then gives the buttons back). Names: A B X Y L R ZL ZR START SELECT UP DOWN LEFT RIGHT, and CL
+// (it then gives the buttons back; a script that ends with buttons held keeps holding them). Names: A B X Y L R ZL ZR START SELECT UP DOWN LEFT RIGHT, and CL
 // / CR / CU / CD for the Circle Pad held fully left / right / up / down.
 struct FakeHid {
     const char *spec = nullptr;
     size_t pos = 0;
     uint64_t next = 0, tap_until = 0;
     u32 held = 0, tapped = 0;
-    bool active = false, done = false;
+    bool active = false, done = false, holding = false;
     int cx = 0, cy = 0, tap_cx = 0, tap_cy = 0;
 };
 FakeHid fake;
@@ -141,6 +141,13 @@ bool fake_hid_step(u32 *keys, circlePosition *circle) {
         while (s[fake.pos] == ' ') fake.pos++;
         if (!s[fake.pos]) {
             if (!fake.tapped && !fake.tap_cx && !fake.tap_cy) {
+                // a script that ends with buttons held ("... +ZR") keeps holding them: giving the real
+                // HID back released them at once (QA's Play Link race ran with the throttle let go)
+                if (fake.held || fake.cx || fake.cy) {
+                    if (!fake.holding) rt::log("input: MOTORACER_FAKE_HID script done, buttons held to the end\n");
+                    fake.holding = true;
+                    break;
+                }
                 fake.done = true;
                 rt::log("input: MOTORACER_FAKE_HID script done\n");
                 return false;

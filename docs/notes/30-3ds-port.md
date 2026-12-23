@@ -310,6 +310,9 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   (`3000 A 500 +ZR 2000 -ZR CL START`: ms waits, taps, +press / -release; CL CR CU CD = Circle Pad held
   fully left / right / up / down). Exercises the real path (HID state → SDL events and gamepad state →
   menu mapping and the game's joystick polling). `MOTORACER_INPUT_LOG=1` logs every button / axis change.
+  At its end the real HID state comes back, except that buttons still held (a script ending in `+ZR`) stay
+  held (`script done, buttons held to the end`): before 2026-12-22 they were let go at once, so the Play
+  Link test's "ZR held" race ran without throttle (QA R8, docs/notes/31-link-multiplayer.md).
 
 ### APT (HOME, sleep, power)
 - `aptMainLoop()` runs at the start of every HID poll (the game thread polls events every frame and in
