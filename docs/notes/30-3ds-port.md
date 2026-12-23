@@ -616,6 +616,9 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
   pair that straddles a 1/16 rounding step after the shader's snap leaves a one-pixel gap the sky shows
   through — Azahar's hardware renderer rasterises in float); (2) the PICA's texture-coordinate precision
   at the strips' shared u edges. Needs a hardware photo / `MOTORACER_3DS_SHOT_RACE` shot of the spot.
+  Owner, 2026-12-22 (later): the lines are on the trees of Speed Bay's forest section, not the palms,
+  "between seams of the polygons letting through the background": see "Seams between polygons" below
+  (suspect 1 ruled out by the vertex dumps; overlapped seams since 2026-12-23).
 - Dev aids: the command dump (`MOTORACER_3DS_DUMP`) shows each draw's texture size / PICA format / UV
   range; `MOTORACER_3DS_TEX_DUMP=1` writes every converted texture (before tiling, after the edge fill) to
   `sdmc:/3ds/MotoRacer/tex_NNNN.raw` ("W H TW TH FMT KEYED CKEY_LO CKEY_HI" then the texels; the log
@@ -628,6 +631,70 @@ presents of CPU-drawn 16-bit frames), `d3d.v.pica` (vertex shader). Built on the
 - Pacing: `frame_rate = -2` on the 3DS (display rate; settings.h) and vsync by waiting for a vblank in
   `frame_begin` only when none passed since the last present (C3D_FRAME_SYNCDRAW always waited,
   which quantised 25 fps to 20).
+
+### Seams between polygons: Speed Bay's forest (2026-12-23)
+- Owner (New 3DS): blue lines on the trees of Speed Bay's forest section (not the palms), "between seams of
+  the polygons letting through the background". Azahar shows none (two agents, many exact shots).
+- The forest (a lap toured with `MOTORACER_WARP=1 MOTORACER_WARP_STEP=3`, the warp's 3 sectors a frame
+  along the centre line: forest at race frames ~700-1200; `MOTORACER_3DS_DUMP`, `_TEX_DUMP`): the sky
+  first (one full-screen textured draw, sz 0.998, depth write), then walls of opaque bilinear quads (a
+  128x128 RGB565 texture whose 80x128 forest picture the game cuts into 2 x 3 tiles, UVs inset half a
+  texel: 0.0039..0.3098 / 0.3176..0.6235 x 0.0039..0.4353 / 0.4431..0.8118 / 0.8196..0.9922) and the trees'
+  outlines as cut-out quads (RGBA4 with alpha 0 / 15, SRCALPHA blending, point-sampled; distant ones
+  bilinear). Any pixel the walls miss shows the sky: blue. The textures have no blue near those UV
+  regions (black padding and the sky pictures lie 20+ texels away): not texture bleeding or the edge fill.
+- Vertex dumps (`MOTORACER_3DS_VERT_DUMP=<race frame> ...`: every draw's state and vertices in index order
+  as the game sent them, sdmc:/3ds/MotoRacer/verts_<n>.bin) through `scripts/3ds/seams.py`, a model of
+  our vertex shader and of a fixed-point rasteriser (1/16 pixel, top-left rule, depth test; Citra's model
+  of the PICA), five race frames of 322-1009 3D triangles:
+  - every vertex the game sends lies on a whole pixel (sx, sy integers), and polygons sharing a corner get
+    bit-identical floats: no pair within 1/100 pixel that the shader's 1/16 snap separates; vertices at one
+    position with different rhw / sz are different objects meeting at a pixel;
+  - no crack in the forest frames, exact maths or the shader in float24 (17-bit mantissa per operation)
+    with the 1/16 conversion rounded or truncated (`--modes exact,round,floor`: 0 pixels; the race-end
+    frame has 10, gaps in the models' own meshes that Azahar shows too). So our vertex path keeps shared
+    vertices identical after the transform (the 1/16 snap and the stereo shift, a function of sz alone,
+    give equal inputs equal outputs), and the walls have no T-junctions. Nothing on our side to weld.
+- Likely cause (not provable without the console): the PICA's rasteriser is not watertight on shared
+  edges: a pixel centre on an edge (a tie), or within a hair of it, is drawn by neither triangle. With
+  whole-pixel corners at k + 7/16 (set_screen_map) pixel centres lie exactly on edges whose dx = dy
+  (mod 16) — along a slope-1 diagonal, on every pixel. Models: `--drop tie` (ties drawn by neither): 5-46
+  missing pixels per forest frame; `--drop eps:0.03` (within 1/32 pixel of an edge): 360-658, along the
+  walls' seams and the quads' diagonals, where the sky shows through on the console.
+- Fix (`grow_frame`, d3d_c3d.cpp): every edge of the race's opaque 3D triangles, and of the cut-out ones
+  (SRCALPHA / INVSRCALPHA, a texture whose alpha is only 0 or full: `TexData::alpha_binary`, vertex alpha
+  full), moved out by 1/8 game pixel in screen space: each vertex along the mitre of its two edges' outward
+  normals (capped at 4x for sharp corners); texture coordinates unchanged (the texture is squeezed by
+  1/8 pixel, nothing is sampled past the triangle's own texels). Neighbours then overlap along shared
+  edges instead of meeting on them: opaque pixels drawn twice look the same, cut-out pixels replace or
+  keep (bilinear: only the outline's fringe pixels that fall in the overlap get a little more opaque).
+  Models with the overlap (`--grow 0.125`, same frames): `--drop tie` 0 (one frame keeps the single gap
+  its exact model has too), `--drop eps:0.03` 8-34, mostly at the apex of very thin ground triangles
+  where the capped mitre moves the edges less, none along the walls. Silhouettes grow by 1/8
+  pixel; not visible. Blended draws other than cut-outs (shadows, smoke, the 50% blend), the HUD and the
+  menus are left alone.
+- How: the game thread only marks the draws (`Cmd::grow`, merged draws must agree); the replaying thread
+  copies each marked draw's triangles (three vertices each, the indices resolved) into a ring of three
+  384 KB linear buffers (one per replayed frame, reused three frames later: `g::done()` checked, never
+  waited for; 4096 triangles a frame, a frame with more keeps the rest as they are), grows them and draws
+  them through one shared index list 0, 1, 2, ... (the arena's indices are not rewritten), one cache flush
+  per frame. It runs at the start of `replay_frame`, before `frame_begin`'s vsync / GPU wait. Cost
+  (`MOTORACER_GPU_STATS=1` logs `3ds seams: overlap X us per race frame`), Azahar, the forest tour, emulated
+  time: 0.78 / 1.34 ms per race frame for 585 / 1036 triangles (1.3 us a triangle) on the render thread;
+  the same windows with `MOTORACER_3DS_SEAM_GROW=0`: the render thread's own work (replay minus its
+  vsync / GPU wait) 0.5-1.4 ms less, the game thread's hand-over the same (2.00 / 1.64 / 8.48 / 7.09 /
+  3.91 ms against 2.05 / 1.68 / 8.50 / 7.14 / 3.95), fps the same (53.7 / 59.6 / 57.0 / 53.2 / 57.1
+  against 53.7 / 59.6 / 57.1 / 52.8 / 57.5). Azahar's ticks are not the console's cycles: to be read
+  from a console log (hw5: the replay's own CPU work was ~3.7 ms of a 16.7 ms frame, the GPU 9-12 ms).
+  A first version on the game thread (in `draw`) cost 1.1-1.8 ms of emulated time per race frame (631-987 triangles; 1.8 us per
+  triangle including the timer calls) on the thread that has none to spare: moved.
+- Without the render thread (old 3DS, or after a render-thread hang) the replay runs on the game thread:
+  no overlap there (and no buffers taken from the old 3DS's linear memory) unless
+  `MOTORACER_3DS_SEAM_GROW` is set.
+- A/B on the console: `MOTORACER_3DS_SEAM_GROW=0` (off: the game's vertices as they come),
+  `=<game pixels>` (default 0.125; e.g. 0.25 if lines remain). The owner to check: the forest section
+  (and the "thin lines between distant geometry") with and without; with the overlap, any line left
+  along the walls would mean something other than the rasteriser (then a Rosalina screenshot of it).
 
 ### The game's windowed mode (fixed 2026-12-19): letterbox and menus shifted down
 - Owner, New 3DS: races "in a small letterbox in the middle of the screen, with odd rendering on the

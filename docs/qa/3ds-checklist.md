@@ -76,7 +76,7 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 |---|---|---|---|
 | R1 | A race runs on every track (Speed Bay, Snow Ride, Rock Forest, Lost Ruins, West Way, Great Wall, Red City, Dirt Arena, Fun Fair, Sea of Sand) | auto:tracks | race frames presented, bike speed > 0, no FATAL / `vertex pool` overflow / hang |
 | R2 | Snow and mud textures correct: no black or white squares | auto:tracks (snow / dirt shots, block check) + manual look | no large uniform pure-black / pure-white 8x8 tiles in the 3D view |
-| R3 | Seaside trees: no blue lines between them | auto:tracks (Speed Bay shots) + manual | no isolated sky-blue seams in green tree areas (manual verdict from shots) |
+| R3 | Seaside trees and the forest section: no blue lines between them | auto:tracks (Speed Bay shots) + manual (console: the forest section, also with `MOTORACER_3DS_SEAM_GROW=0` for the A/B) | no isolated sky-blue seams in green tree areas (manual verdict from shots; Azahar never showed them: the console is the test) |
 | R4 | Race renders 400x240 at 0,0 (not the windowed letterbox) | auto:race | `render target ... 400x240 at 0,0` |
 | R5 | LOD of other bikers looks right | manual (+ auto:race shots) | no bikes popping / wrong model at distance |
 | R6 | Rear view on Y | auto:race (`+Y` ... `-Y`) | `controller: rear view on` / `off` logged; shot while held differs from before |
