@@ -40,7 +40,8 @@ as on screen (Solo | Link, Reverse | Pocket or one centred toggle, Options | Exi
 Link ↓ Pocket, Reverse ↔ Pocket, toggles ↓ Options / Exit, Options ↑ Reverse, Exit ↑ Pocket; with no
 toggles the game's own links are kept.
 
-Dev aid: `MOTORACER_UNLOCK=1|reverse|pocket` sets the unlock flags when the main menu opens.
+Dev aid: `MOTORACER_UNLOCK=1|reverse|pocket` sets the unlock flags when the main menu opens; `MOTORACER_UNLOCK=tracks` sets
+only the ISLAND cheat flag `0x4dc058` (every track in the single-race picker, not saved; 30-all-tracks.md).
 
 ## Verified (E2E, keyboard only, cursor / flags traced)
 - Both unlocked: Solo ↓ Reverse (Enter → on) → Pocket (Enter → on) ↑ Link ← Solo, Enter → Solo

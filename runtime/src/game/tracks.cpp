@@ -149,6 +149,18 @@ void tracks_apply() {
 extern "C" void game_hook_tracks_loaded(void) {
     merge();
     if (RD32(CURRENT) >= RD32(COUNT)) WR32(CURRENT, 0);
+    // The single-race picker (0x448af8 / 0x448bcc) skips tracks whose record +0x128 is 0 unless the
+    // ISLAND cheat (0x4dc058) is on. A championship race finished in the first three opens its track
+    // (0x4582b8; saved in LIST.BPT): a new game offers the opened ones only (original design, GOG data:
+    // Speed Bay, Snow Ride, West Way, Dirt Arena + the data disk's two). Logged for QA reports.
+    std::string locked;
+    uint32_t open = 0;
+    for (uint32_t i = 0, p = RD32(LIST); p && i < RD32(COUNT) && i < 64; i++) {
+        if (RD32(p + i * RECORD + 0x128) == 1) open++;
+        else locked += " " + name(p + i * RECORD);
+    }
+    log("tracks: %u of %u open in single races%s%s\n", open, RD32(COUNT), locked.empty() ? "" : "; not yet opened by the championship:",
+        locked.c_str());
     // MOTORACER_LAPS=<n> (dev, tests of the race end): every track's lap count (record +0x12c, read by
     // the parse 0x428d60). The game writes the list back at exit: use a copy of the game folder.
     if (const char *e = getenv("MOTORACER_LAPS"); e && atoi(e) > 0)

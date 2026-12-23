@@ -526,12 +526,19 @@ extern "C" void game_hook_options_button_nav(void) {
 // CESREVER (0x4dc054 / 0x4dc050, table at 0x4f1250). Mode flags: Pocket 0x4dc078, Reverse 0x4dc068.
 // Screen: Solo | Link, then Reverse | Pocket (one alone is centred), then Options | Exit.
 constexpr uint32_t POCKET_AVAILABLE = 0x4dc03c, REVERSE_AVAILABLE = 0x4dc040;
-constexpr uint32_t POCKET_CHEAT = 0x4dc054, REVERSE_CHEAT = 0x4dc050;
+constexpr uint32_t POCKET_CHEAT = 0x4dc054, REVERSE_CHEAT = 0x4dc050, ISLAND_CHEAT = 0x4dc058;
 
 extern "C" void game_hook_main_menu_init(void) {
-    // dev aid: MOTORACER_UNLOCK=1 (both), pocket or reverse shows the toggles without a finished game
+    // dev aid: MOTORACER_UNLOCK=1 (both), pocket or reverse shows the toggles without a finished game;
+    // MOTORACER_UNLOCK=tracks offers every track in single races (QA of all ten tracks): the game's own
+    // ISLAND cheat flag (CDNALSI, 0x4dc058), which the track picker checks before skipping a track the
+    // championship has not opened yet (record +0x128 = 0); it is not saved, the unlock flags stay as they are
     static const char *unlock = getenv("MOTORACER_UNLOCK");
     if (unlock) {
+        if (!strcmp(unlock, "tracks")) {
+            WR32(ISLAND_CHEAT, 1);
+            return;
+        }
         if (strcmp(unlock, "reverse")) WR32(POCKET_AVAILABLE, 1);
         if (strcmp(unlock, "pocket")) WR32(REVERSE_AVAILABLE, 1);
     }

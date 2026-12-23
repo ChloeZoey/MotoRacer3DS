@@ -46,3 +46,25 @@ without switching the data disk in the options.
   loads `data\ile10` and runs.
 - Dev aid: the E2E key script's `MOUSE:x,y` hover moves the menu cursor (used to reach Continue on
   the track picker, whose keyboard focus is hard to script).
+
+## Locked tracks: the championship opens them (QA S4, 2026-12-22)
+QA on the 3DS: the single-race picker offered 6 tracks (Speed Bay, Snow Ride, West Way, Dirt Arena,
+Fun Fair, Sea of Sand) although the log said `all tracks: 8 + 2 from data disk 1`. This is the original
+game's design, on every platform, not a port or merge bug:
+- Each list record has an open flag at +0x128 (`ON` / `OFF` in list.Spt, stored in LIST.BPT). The GOG
+  LIST.BPT has Rock Forest, Lost Ruins, Great Wall and Red City off; LIST01.BPT has Fun Fair and Sea of
+  Sand on, so the two merged tracks are open.
+- The picker (`0x448af8` LEFT, `0x448bcc` RIGHT; also `0x448dc4`) steps past a record whose flag is not 1
+  unless the ISLAND cheat flag `0x4dc058` is set (cheat table `0x4f1250`, code `CDNALSI`; see
+  18-main-menu-modes.md).
+- After a championship race (`0x4580f0`, called from the race end `0x412ce7` and the standings pages):
+  with the player placed in the first three (`[0x5873a6] <= 2`) the race's track (championship entry
+  +0x30, compared by name with each list record) gets +0x128 = 1 (`0x4582b8`); the same function sets
+  PocketAvailable / ReverseAvailable from the championship's entry (+0x2c / +0x28). The flags reach
+  LIST.BPT at exit (the write-back above), so they stay opened.
+- The merge copies records as they are, so a disk-1-only track keeps disk 1's flag; the write-back keeps
+  only the original eight (their flags included).
+- The runtime logs the state at startup: `tracks: 6 of 10 open in single races; not yet opened by the
+  championship: ROCK_FOREST LOST_RUINS GREAT_WALL RED_CITY` (names as in the list).
+- QA: `MOTORACER_UNLOCK=tracks` (dev) sets the ISLAND cheat flag at the main menu for that run only (not
+  saved), so `qa.sh tracks` reaches all ten; nothing is unlocked for players.
