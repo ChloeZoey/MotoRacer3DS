@@ -50,6 +50,7 @@ struct TexData {
     uint32_t w = 0, h = 0;       // the surface's size (texels)
     bool alpha = false;          // Direct3D: the format has alpha (or a colour key)
     bool keyed = false;
+    bool alpha_binary = false;   // every texel's alpha is 0 or full (keys, 1-bit alpha, RGBA4 with 0 / 15 only)
     uint8_t filt = 0xFF;         // filter / wrap last set on tex (bit0 mag, bit1 min, bit2 clamp)
 };
 struct Texture {
@@ -295,6 +296,7 @@ TexData *convert(Surface *s) {
     d->nv = 0.0625f / th;
     d->keyed = keyed;
     d->alpha = s->bpp == 8 ? keyed : (is4444 || keyed || (is1555 && s->amask));
+    d->alpha_binary = d->alpha && !is4444;   // RGBA4: from its texels below
     g::stats.tex_converts++;
     if (garbage_fill()) {
         auto *o = static_cast<uint16_t *>(d->tex.data);
@@ -347,6 +349,7 @@ TexData *convert(Surface *s) {
     static std::vector<uint16_t> px;
     px.resize(static_cast<size_t>(tw) * th);
     const uint16_t klo = static_cast<uint16_t>(s->ckey_lo), khi = static_cast<uint16_t>(s->ckey_hi);
+    bool partial = false;   // RGBA4: an alpha between 0 and 15
     for (uint32_t y = 0; y < s->h; y++) {
         const uint8_t *row = M + s->mem + y * s->pitch;
         uint16_t *out = &px[static_cast<size_t>(y) * tw];
@@ -357,6 +360,7 @@ TexData *convert(Surface *s) {
             const bool key = keyed && p >= klo && p <= khi;
             if (is4444) {
                 o = static_cast<uint16_t>(p << 4 | p >> 12);                       // ARGB -> RGBA
+                partial |= (o & 0xF) != 0 && (o & 0xF) != 0xF;
             } else if (is1555) {
                 const uint16_t a = key ? 0 : s->amask ? (p >> 15) : 1;
                 o = static_cast<uint16_t>((p & 0x7FFF) << 1 | a);                    // ARGB1555 -> RGBA5551
@@ -368,6 +372,7 @@ TexData *convert(Surface *s) {
             out[x] = o;
         }
     }
+    if (is4444) d->alpha_binary = !partial;
     const Fmt<uint16_t> f = is4444 ? Fmt<uint16_t>{0x000F, 0xFFF0}
                           : fmt == GPU_RGBA5551 ? Fmt<uint16_t>{static_cast<uint16_t>(d->alpha ? 1 : 0), 0xFFFE}
                                                 : Fmt<uint16_t>{0, 0xFFFF};
@@ -402,6 +407,7 @@ struct Cmd {
     bool screen = false;     // and rhw = 1 (a 2D sprite, not a projected model)
     bool bottom = false;     // drawn on the bottom screen (race HUD corner element)
     bool page = false;       // menus: a whole page as a 3D mesh (a page transition's shards), not a model
+    uint8_t grow = 0;        // race 3D draw whose seams grow_frame overlaps: 1 opaque, 2 cut-out
     int elem = -1;           // HUD element
     State st{};
     TexData *tex = nullptr;
@@ -449,6 +455,7 @@ struct Frame {
     uint32_t s_w = 0, s_h = 0;
     bool present = false, race = false, stereo = false;
     bool clear_first = false;   // clear the top targets first (nothing rendered into them since the last present)
+    bool grow = false;          // overlap the seams of the draws marked Cmd::grow (grow_frame)
     float sep = 0.f;          // stereo: total separation at infinity (pixels, slider applied)
     float conv = 0.f, gamma = 1.f, kx = 1.f, flat = 0.f;   // screen plane sz, depth curve, overscan, flat picture depth
     float rmin = 0.f;         // floor of conv / sz (menus: no 3D draw deeper than the pictures; 0: none)
@@ -465,6 +472,9 @@ int frame_slot = 0;
 Frame sync_frame;      // replayed on this thread
 
 }  // namespace
+
+void grow_frame(Frame &f);   // seams (with the draws below)
+bool seam_grow_sync();
 
 namespace {
 
@@ -1296,6 +1306,46 @@ void dump_cmds(bool race) {
     }
 }
 
+// MOTORACER_3DS_VERT_DUMP=<n> [<n> ...] (dev): the n-th race frame's draws with their vertices as the game
+// sent them (before grow_frame), binary, to sdmc:/3ds/MotoRacer/verts_<n>.bin, for an offline rasteriser
+// (scripts/3ds/seams.py): "MRVD" u32 version 1, g_w g_h (u32), scale off_x off_y (f32), u32 draw count;
+// per draw: u32 vertex count, u8 hud screen, State (14 bytes), u32 texture w h, f32 su sv nu nv, u64 tex
+// pointer, then the vertices in index order (32-byte TLVERTEX each).
+void dump_verts() {
+    static const std::vector<uint32_t> want = [] {
+        std::vector<uint32_t> v;
+        if (const char *e = getenv("MOTORACER_3DS_VERT_DUMP"))
+            for (char *end; *e; e = end) {
+                const unsigned long n = strtoul(e, &end, 10);
+                if (end == e) { end = const_cast<char *>(e) + 1; continue; }
+                v.push_back(static_cast<uint32_t>(n));
+            }
+        return v;
+    }();
+    if (want.empty() || std::find(want.begin(), want.end(), race_frames) == want.end()) return;
+    char path[64];
+    snprintf(path, sizeof path, "sdmc:/3ds/MotoRacer/verts_%lu.bin", static_cast<unsigned long>(race_frames));
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    uint32_t nd = 0;
+    for (const Cmd &c : cmds) nd += c.kind == Cmd::Draw;
+    const uint32_t hdr[4] = {0x4456524Du, 1u, g_w, g_h};
+    const float m[3] = {scale, off_x, off_y};
+    fwrite(hdr, 4, 4, f); fwrite(m, 4, 3, f); fwrite(&nd, 4, 1, f);
+    for (const Cmd &c : cmds) {
+        if (c.kind != Cmd::Draw) continue;
+        const uint8_t fl[2] = {c.hud, c.screen};
+        const uint32_t wh[2] = {c.tex ? c.tex->w : 0u, c.tex ? c.tex->h : 0u};
+        const float t[4] = {c.tex ? c.tex->su : 0.f, c.tex ? c.tex->sv : 0.f, c.tex ? c.tex->nu : 0.f, c.tex ? c.tex->nv : 0.f};
+        const uint64_t id = reinterpret_cast<uintptr_t>(c.tex);
+        fwrite(&c.count, 4, 1, f); fwrite(fl, 1, 2, f); fwrite(&c.st, sizeof c.st, 1, f);
+        fwrite(wh, 4, 2, f); fwrite(t, 4, 4, f); fwrite(&id, 8, 1, f);
+        for (uint32_t k = 0; k < c.count; k++) fwrite(&c.verts[c.idx[k]], sizeof(TLVertex), 1, f);
+    }
+    fclose(f);
+    log("3ds d3d: race frame %u vertices dumped to %s (%u draws)\n", race_frames, path, nd);
+}
+
 // The bottom screen of a presented frame: race: the HUD's background (it covers the screen and writes the
 // far depth, so no memory fill is needed first unless MOTORACER_3DS_BOTTOM_FILL=1) and the HUD elements;
 // otherwise black, drawn only when the screen does not show black already.
@@ -1319,6 +1369,7 @@ void bottom_screen(const Frame &f) {
 // download), nothing shown.
 void replay_frame(Frame &f) {
     const uint64_t t0 = svcGetSystemTick();
+    if (f.grow) grow_frame(f);   // before frame_begin: alongside the GPU's previous frame / the vsync wait
     g::frame_begin(f.present, f.ticket);
     for (const VramUpload &u : f.uploads) g::copy_to_vram(u.src, u.dst, u.size);
     f.uploads.clear();
@@ -1465,6 +1516,7 @@ void render(bool present, bool race) {
     if (race && hud_bottom) hud_layout();
     if (present) {
         dump_cmds(race);
+        if (race) dump_verts();
         all_frames++;
         last_present_race = race;
     }
@@ -1521,6 +1573,7 @@ void render(bool present, bool race) {
     f->clear_first = present && !flushed_since_present;
     flushed_since_present = !present;
     f->race = race;
+    f->grow = async || seam_grow_sync();
     f->stereo = present && sl > 0.02f;
     f->sep = g::stereo_sep() * sl;
     // Outside races one fixed scheme for every frame (gfx3ds.cpp, stereo_menu_*): the pictures at the
@@ -1721,6 +1774,137 @@ void snap_sprite_texels(const Cmd &c) {
     }
 }
 
+// Seams between polygons (docs/notes/30-3ds-port.md, "Seams"): on the owner's New 3DS the sky showed through
+// the seams of Speed Bay's forest walls as blue lines; Azahar draws them closed. The game's meshes are
+// watertight on paper: polygons that share an edge get bit-identical vertices, every corner on a whole pixel
+// (verts dumps of the forest, scripts/3ds/seams.py: no gap with exact 1/16-pixel fixed-point rasterising,
+// nor with the shader's float24 maths rounded or truncated). So the hardware rasteriser itself loses pixel
+// centres on (or within a hair of) a shared edge. The race's opaque 3D triangles (and the cut-out ones:
+// SRCALPHA blending of a texture whose alpha is 0 or full, vertex alpha full: point-sampled, every pixel
+// either replaces or keeps, so drawing it twice changes nothing; bilinear, only the fringe pixels of a
+// sprite's outline that fall in the overlap get a little more opaque) are drawn with every edge moved out
+// by a fraction of a pixel: neighbours overlap along their shared edge instead of meeting exactly on it.
+// The game thread only marks the draws (Cmd::grow); the replaying thread gives each triangle its own three
+// vertices (grow_frame), each moved along the mitre of its two edges' outward normals (the mitre capped
+// at 4x). The texture coordinates stay: the texture is squeezed by d / size, nothing is sampled past the
+// triangle's own texels.
+// MOTORACER_3DS_SEAM_GROW=<game pixels> [0.125; 0: off, the game's vertices as they come] (hardware A/B).
+float seam_grow() {
+    static const float d = [] {
+        const char *e = getenv("MOTORACER_3DS_SEAM_GROW");
+        return e ? std::max(0.f, std::min(1.f, static_cast<float>(atof(e)))) : 0.125f;
+    }();
+    return d;
+}
+
+inline float fast_rsqrt(float x) {   // 1 / sqrt(x) within 0.2% (one Newton step): no VFP square root
+    uint32_t i;
+    memcpy(&i, &x, 4);
+    i = 0x5F375A86u - (i >> 1);
+    float y;
+    memcpy(&y, &i, 4);
+    return y * (1.5f - 0.5f * x * y * y);
+}
+
+void grow_triangle(TLVertex *v, float d) {
+    const float px[3] = {v[0].sx, v[1].sx, v[2].sx}, py[3] = {v[0].sy, v[1].sy, v[2].sy};
+    const float a2 = (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]);
+    if (!(std::fabs(a2) > 1e-6f)) return;   // degenerate (or NaN): as it is
+    const float s = a2 > 0.f ? 1.f : -1.f;
+    float nx[3], ny[3];   // outward unit normal of edge k (vertex k -> k + 1)
+    for (int k = 0; k < 3; k++) {
+        const int j = k == 2 ? 0 : k + 1;
+        const float dx = px[j] - px[k], dy = py[j] - py[k];
+        const float r = s * fast_rsqrt(dx * dx + dy * dy);
+        nx[k] = dy * r;
+        ny[k] = -dx * r;
+    }
+    for (int k = 0; k < 3; k++) {
+        const int i = k == 0 ? 2 : k - 1;   // the edge into vertex k
+        const float c = 1.f + nx[i] * nx[k] + ny[i] * ny[k];   // 1 - cos(vertex angle)
+        const float f = d / std::max(c, 0.125f);
+        v[k].sx = px[k] + (nx[i] + nx[k]) * f;
+        v[k].sy = py[k] + (ny[i] + ny[k]) * f;
+    }
+}
+
+// The grown copies: a ring of buffers in linear memory, one per replayed frame (a frame's slot is reused
+// three frames later, when the GPU is done with it: g::done() is checked, never waited for), indexed in
+// order through one shared index list 0, 1, 2, ... (the draw's own indices stay as the game thread wrote
+// them). Allocated by the game thread at its first race draw (linear memory comes from that thread).
+constexpr uint32_t GROW_SLOTS = 3, GROW_VTX = 12288;   // 384 KB a slot: 4096 triangles (a race frame: ~300-2000)
+struct GrowSlot { TLVertex *v = nullptr; uint32_t ticket = 0; };
+GrowSlot grow_slot[GROW_SLOTS];
+uint16_t *grow_iota = nullptr;
+uint32_t grow_next = 0;
+bool grow_alloc_failed = false;
+
+void grow_alloc() {
+    if (grow_iota || grow_alloc_failed) return;
+    auto *iota = static_cast<uint16_t *>(linearAlloc(GROW_VTX * sizeof(uint16_t)));
+    bool ok = iota != nullptr;
+    for (GrowSlot &g : grow_slot) ok = ok && (g.v = static_cast<TLVertex *>(linearAlloc(GROW_VTX * sizeof(TLVertex)))) != nullptr;
+    if (!ok) {
+        grow_alloc_failed = true;
+        if (iota) linearFree(iota);
+        for (GrowSlot &g : grow_slot) if (g.v) { linearFree(g.v); g.v = nullptr; }
+        log("3ds d3d: no linear memory for the seam overlap (%u KB free): seams as the game draws them\n",
+            static_cast<unsigned>(linearSpaceFree() >> 10));
+        return;
+    }
+    for (uint32_t i = 0; i < GROW_VTX; i++) iota[i] = static_cast<uint16_t>(i);
+    GSPGPU_FlushDataCache(iota, GROW_VTX * sizeof(uint16_t));
+    grow_iota = iota;
+}
+
+// Without the render thread (old 3DS, or after a render-thread hang) the replay runs on the game thread,
+// which has no time to spare: no overlap there unless MOTORACER_3DS_SEAM_GROW is set explicitly.
+bool seam_grow_sync() {
+    static const bool forced = getenv("MOTORACER_3DS_SEAM_GROW") != nullptr;
+    return forced;
+}
+
+void grow_frame(Frame &f) {
+    if (!grow_iota) return;
+    static const bool stats = getenv("MOTORACER_GPU_STATS") || getenv("MOTORACER_PROF");
+    static uint64_t ticks = 0;
+    static uint32_t tris = 0, frames = 0;
+    const uint64_t t0 = svcGetSystemTick();
+    GrowSlot &slot = grow_slot[grow_next];
+    if (slot.ticket && g::done() < slot.ticket) return;   // (not expected: three frames back is finished)
+    grow_next = (grow_next + 1) % GROW_SLOTS;
+    slot.ticket = f.ticket;
+    const float d = seam_grow();
+    uint32_t used = 0;
+    for (Cmd &c : f.cmds) {
+        if (c.kind != Cmd::Draw || !c.grow || used + c.count > GROW_VTX) continue;
+        TLVertex *o = slot.v + used;
+        const TLVertex *vb = c.verts;
+        const uint16_t *ix = c.idx;
+        const bool cutout = c.grow == 2;
+        for (uint32_t k = 0; k + 2 < c.count; k += 3, o += 3) {
+            o[0] = vb[ix[k]];
+            o[1] = vb[ix[k + 1]];
+            o[2] = vb[ix[k + 2]];
+            if (!cutout || (o[0].color & o[1].color & o[2].color) >> 24 == 0xFFu) grow_triangle(o, d);
+        }
+        c.verts = slot.v;
+        c.idx = grow_iota + used;
+        used += c.count;
+    }
+    if (used) GSPGPU_FlushDataCache(slot.v, used * sizeof(TLVertex));
+    if (!stats) return;
+    ticks += svcGetSystemTick() - t0;
+    tris += used / 3;
+    if (++frames == 600) {
+        rt::log_queued("3ds seams: overlap %.1f us per race frame (replaying thread), %u triangles per frame, %.2f us per 100\n",
+                       static_cast<double>(ticks) / (SYSCLOCK_ARM11 / 1000000.0) / frames, tris / frames,
+                       tris ? static_cast<double>(ticks) / (SYSCLOCK_ARM11 / 1000000.0) / tris * 100.0 : 0.0);
+        ticks = 0;
+        tris = frames = 0;
+    }
+}
+
 void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, const uint16_t *indices, uint32_t ntri) {
     if (!target || !ntri || !batch) return;
     prepare();
@@ -1785,6 +1969,11 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
     if (!hud && !shadow_zwrite && s.blend && s.src == 6 && s.dst == 6) s.zwrite = 0;
     c.x0 = x0; c.y0 = y0; c.x1 = x1; c.y1 = y1;
     if (c.screen && c.tex && !s.mag) snap_sprite_texels(c);
+    // race 3D draws: their seams overlapped by the replaying thread (grow_frame); opaque, or cut-out
+    // (without the render thread only when forced: no buffers taken from an old 3DS's linear memory)
+    if (!hud && last_present_race && seam_grow() > 0.f && (g::async() || seam_grow_sync()))
+        c.grow = !s.blend ? 1 : s.src == 5 && s.dst == 6 && c.tex && c.tex->alpha_binary ? 2 : 0;
+    if (c.grow) grow_alloc();
     // menus (the last presented frame was not a race's): a textured draw spanning most of the picture is a
     // page as a 3D mesh (the page transitions shatter the old page, its picture as the texture, towards the
     // viewer); its depth curve has the page at rest on the backdrop's depth, whatever the models of that
@@ -1806,7 +1995,7 @@ void draw(const uint32_t *rs, Surface *texture, uint32_t base, uint32_t nverts, 
         // issues many small ones; citro3d's per-draw cost is what limits the frame rate)
         Cmd &p = cmds.back();
         if (p.kind == Cmd::Draw && !p.hud && p.verts == c.verts && p.tex == c.tex && p.idx + p.count == c.idx &&
-            p.st == c.st && p.page == c.page) {
+            p.st == c.st && p.page == c.page && p.grow == c.grow) {
             p.count += c.count;
             g::stats.merged++;
             return;
