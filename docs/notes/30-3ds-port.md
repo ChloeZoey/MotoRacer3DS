@@ -745,8 +745,9 @@ buttons; put back bindings that may have been changed by accident there.
   chosen per frame from what fitted, and the top-right group took 2x for the first frames until the
   TIME / POS lines appeared — the owner's "very big at the start"): the gauges `MOTORACER_3DS_GAUGES`
   (default 1.5; 1 or 2), everything else 1:1, the game's point sampling, on whole pixels, 4 px from the
-  edges; left groups anchored by the band's left edge, right ones by their box's right edge, rows by
-  top / bottom / centre. At 1.5x game pixels alternate 2 and 1 screen pixels; with the texel rewrite
+  edges; left groups anchored by the band's left edge, right ones by their box's right edge, top-row
+  groups by the band's top edge (the game's rows 1:1, 2 px down), the others by their box's bottom /
+  centre. At 1.5x game pixels alternate 2 and 1 screen pixels; with the texel rewrite
   above every sample stays in its own texel, and the result reads cleanly (2x took 190x136 of the
   screen: "a bit too big"). A group that would overlap one placed before (the gauges first) slides
   towards the middle row (the transient start list at the bottom left). Speed Bay: lap / lap time top
@@ -822,6 +823,48 @@ buttons; put back bindings that may have been changed by accident there.
   (the gauges' moving parts, the blinking time). The HUD's text never moves (digits change in place).
   Azahar trace (3 races on the 716-sector track, frames 0-2800): no group 2 at any frame; the lines
   slide out on the top screen.
+- Best lap / timer "misaligned" on a track without a record (owner, hardware 2026-12-22: bottom shot
+  with BEST LAP and its row 29 px below the LAP TIME group; log `group 3 box 221,2..400,94 -> ... at
+  -84,30`). Two causes. (1) At each lap the game pops the lap time out of the corner lists in big glyphs
+  (25x17) and flies it to the middle of the screen (and the LAST LAP banner leaves to the right). In its
+  first one or two frames the glyphs touch the lap / lap-time and TIME / best-lap elements, which are
+  mostly still, so the element motion test took them for still: drawn in groups 0 / 3 for a frame and
+  growing their sticky boxes for the rest of the race (group 0 to x 131-149, group 3 to x 221-239;
+  trace `B3[221,58 25x17]` at the lap). The grown boxes overlapped on the bottom screen and group 3 slid
+  down 28 px; the banner made a group 4 of its own. (2) Without a record the top-right group is TIME /
+  POS alone at first (y 45..94) and was anchored by that box at the top of the screen; when the first
+  lap gave a best lap (y 2..) the box grew upwards and TIME / POS jumped 43 px down. The relative
+  arrangement inside the group was always the game's (`MOTORACER_3DS_HUD=0`, new: the HUD stays on the
+  top screen as the game draws it: the best-lap row is the time left of the name tag there too).
+  Now (`hud_layout`), per sprite quad against the previous frame: unchanged (same glyph, same place),
+  placed (something was at its place: a digit changing in place, a blinking tag) or shifted (the same
+  glyph, same size, gone from its old place, moved by a displacement at least 3 quads share: rigidly
+  moving text; a copy of a glyph that is still at its old place does not count, e.g. a blinking lap
+  tag next to the same tag on the next row). Shifted quads stay on the top screen; a quad new at its
+  place outside its group's box (or in an element that has one) is drawn on neither screen for that
+  frame, so a group grows only by what has stood still for a frame (a new best-lap row and a group's
+  first frame come one frame late); an unchanged quad inside a group's box with a texture that group
+  drew stays in the group when its element is merged with a passing message (too big / central /
+  moving: before, only the gauges had this, and the lap group went to the top screen for the lap pop's
+  first frame). A model (a needle) goes with its element's sprites (hidden with them; before, at the
+  race start the needle alone was the gauges' first box for a frame and the dial then moved the group).
+  Top-row groups are anchored by the band's top edge, so TIME / POS have the game's place
+  (bottom y 47) from the start and nothing moves when the best lap appears.
+- Race start information lines on the bottom screen (owner, hardware 2026-12-22: "some red HUD elements
+  quickly move off of the top screen"). They are the game's video-mode lines (`400X240`, `LETTER BOXED
+  FORMAT`, `FULL SCREEN`, `030`, `VIDEO 256.00M TXT 256.00M`: 8x8 glyphs on red bars, y 206..238), shown
+  in every race on every platform and slid out to the left over race frames 0-17 (`MOTORACER_3DS_HUD=0`
+  shows the same on the top screen). Kept on the top screen (474644f) they were the only HUD left there,
+  a red flicker at the bottom left of the picture. Chosen: the whole block on the bottom screen, as one
+  piece with its slide, so all of the race's HUD is on one screen and the start reads as the game's
+  animation; an element in the first 90 frames of a race whose box starts at the band's left edge, lies
+  in its bottom fifth and is made of quads at most 8.5 px high is drawn 1:1 at the bottom screen's top
+  left (anchored by the block's first-frame top, so lines leaving do not move the rest). Not at the
+  game's own place (bottom left): there the longest line ran over the small dial for ~5 frames. Nothing
+  else is at the top left then (the lap group comes after the countdown, ~300 frames; the track map is
+  fitted 45 frames in, below it), and the lines join no group, so no sticky box and no map box changes
+  (the earlier problem: group 2 grew and the map shrank). `MOTORACER_3DS_HUD_TRACE`: group 6 = these
+  lines, 7 = drawn nowhere this frame; `=2` logs the bottom screen's draws only (a line holds ~60).
 - HUD draws are drawn at screen depth in both eyes.
 
 ### Track map on the bottom screen (2026-12-19)
