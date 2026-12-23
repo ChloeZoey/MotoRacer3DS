@@ -884,8 +884,12 @@ void hud_layout() {
     struct Quad { Box b; float u, v; const TexData *t; };   // a sprite quad: where, and which texels
     static std::vector<Quad> prev_quads;   // the previous race frame's sprite quads and elements (motion)
     static std::vector<Box> prev_elems;
+    static uint32_t layout_frames = 0;   // HUD layouts since the race's own start (race_frames counts every race)
+    static float start_y0 = 1e9f;        // the race start's information lines: their top (first frame)
     if (race_reset || g::cpu_frame_presented) {
         race_reset = g::cpu_frame_presented = false;
+        layout_frames = 0;
+        start_y0 = 1e9f;
         prev_quads.clear(), prev_elems.clear();
         for (int k = 0; k < 6; k++) sticky[k] = Box{}, sticky_used[k] = false, group_tex[k].clear();
         gauge_tex.clear();
@@ -911,6 +915,7 @@ void hud_layout() {
     // needle). A rule for every group (dfefdff) also pulled the pause menu's text, in the same font as the
     // corner texts, into groups 0 / 3: the menu split between the screens (owner, hardware).
     constexpr int GAUGES = 5;
+    constexpr int START_LINES = 6, HIDDEN = 7;   // group_of beyond the six groups: placed apart (below)
     // Elements on the move stay on the top screen (owner: menu elements "on the bottom screen moving away
     // at the start of the race"). At a race start the game slides its two information lines (8x8 font, y
     // 206 / 230) out to the left at ~10 px a frame; once past the left third they were taken for a
@@ -954,18 +959,110 @@ void hud_layout() {
     for (size_t i = 0; i < n; i++)
         if (const Cmd &c = cmds[hud[i]]; c.screen)
             cur_quads.push_back({{c.x0, c.y0, c.x1, c.y1}, c.verts[c.idx[0]].tu, c.verts[c.idx[0]].tv, c.tex});
+    // Per sprite quad: unchanged (the same glyph at the same place as in the previous frame), placed
+    // (some quad was at that place in the previous frame: a digit changing in place, a blinking tag) or
+    // shifted (the same glyph, same size, that left its old place, displaced by a vector at least 3 quads
+    // of this frame share: a rigidly moving piece of text). At each lap the game pops the lap time out of
+    // the corner lists in big glyphs (25x17) and flies it to the middle of the screen; its first frames
+    // touched the lap / lap-time and TIME / best-lap elements, which are mostly still, so the element
+    // test above took it for still: the glyphs were drawn in groups 0 / 3 for a frame or two and grew
+    // their boxes for the rest of the race (group 0 to x 131-149, group 3 to x 221-239; the two then
+    // overlapped on the bottom screen and group 3 slid 28 px down: the owner's misaligned best lap /
+    // timer, hardware 2026-12-22). The same for the LAST LAP banner leaving to the right (group 4).
+    std::vector<char> unchanged(n, 0), shifted(n, 0), placed_before(n, 0);
+    {
+        std::vector<char> prev_still(prev_quads.size(), 0);   // still there, unchanged, in this frame
+        for (size_t j = 0; j < prev_quads.size(); j++)
+            for (size_t i = 0; i < n && !prev_still[j]; i++) {
+                const Cmd &c = cmds[hud[i]];
+                if (!c.screen) continue;
+                const Quad &o = prev_quads[j];
+                const TLVertex &v0 = c.verts[c.idx[0]];
+                prev_still[j] = o.t == c.tex && o.u == v0.tu && o.v == v0.tv && same({c.x0, c.y0, c.x1, c.y1}, o.b);
+            }
+        struct Vote { int dx, dy, count; };
+        std::vector<Vote> votes;
+        std::vector<std::vector<std::pair<int, int>>> cand(n);
+        for (size_t i = 0; i < n; i++) {
+            const Cmd &c = cmds[hud[i]];
+            if (!c.screen) continue;
+            const Box q{c.x0, c.y0, c.x1, c.y1};
+            const TLVertex &v0 = c.verts[c.idx[0]];
+            for (size_t j = 0; j < prev_quads.size(); j++) {
+                const Quad &o = prev_quads[j];
+                if (same(q, o.b)) placed_before[i] = 1;
+                if (o.t != c.tex || o.u != v0.tu || o.v != v0.tv) continue;
+                if (same(q, o.b)) { unchanged[i] = 1; break; }
+                if (prev_still[j]) continue;   // a copy (a blinking tag like the one on the next row), not a move
+                if (std::fabs((q.x1 - q.x0) - (o.b.x1 - o.b.x0)) > 0.5f || std::fabs((q.y1 - q.y0) - (o.b.y1 - o.b.y0)) > 0.5f) continue;
+                const int dx = static_cast<int>(std::lround(q.x0 - o.b.x0)), dy = static_cast<int>(std::lround(q.y0 - o.b.y0));
+                if ((dx || dy) && std::abs(dx) <= 64 && std::abs(dy) <= 64) cand[i].push_back({dx, dy});
+            }
+            if (unchanged[i]) { cand[i].clear(); continue; }
+            std::sort(cand[i].begin(), cand[i].end());
+            cand[i].erase(std::unique(cand[i].begin(), cand[i].end()), cand[i].end());
+            for (const auto &d : cand[i]) {
+                auto it = std::find_if(votes.begin(), votes.end(), [&](const Vote &v) { return v.dx == d.first && v.dy == d.second; });
+                if (it == votes.end()) votes.push_back({d.first, d.second, 1});
+                else it->count++;
+            }
+        }
+        for (size_t i = 0; i < n; i++)
+            for (const auto &d : cand[i])
+                if (std::find_if(votes.begin(), votes.end(), [&](const Vote &v) {
+                        return v.dx == d.first && v.dy == d.second && v.count >= 3;
+                    }) != votes.end()) { shifted[i] = 1; break; }
+    }
     prev_quads.swap(cur_quads);
     prev_elems.swap(cur_elems);
+    auto in_box = [](const Cmd &c, const Box &sb) {
+        return c.x0 >= sb.x0 - 1 && c.x1 <= sb.x1 + 1 && c.y0 >= sb.y0 - 1 && c.y1 <= sb.y1 + 1;
+    };
+    // The race start's information lines (video mode, 8x8 glyphs on red bars at y 206..238, 5 lines
+    // sliding out to the left over the first ~17 frames; the game draws them in every race, the desktop
+    // too): drawn on the bottom screen, 1:1, as one piece with its slide, so the race-start information
+    // is with the rest of the HUD (owner: "red HUD elements quickly move off of the top screen"). At the
+    // top left: nothing else is there then (the lap group comes after the countdown, the track map is
+    // fitted 45 frames in, below it); at the bottom left, the game's own place, the longest line ran
+    // over the small dial. They neither join nor grow a group (the map's free boxes ignore them).
+    std::vector<char> start_line(n, 0);
+    bool any_start_line = false;
+    if (layout_frames++ < 90)
+        for (size_t r = 0; r < n; r++) {
+            if (root(r) != r || box[r].x1 < box[r].x0) continue;
+            const Box &b = box[r];
+            if (b.x0 > 1.f || b.y0 < H * 0.8f || b.y1 > H + 1.f || b.x1 > W * 0.75f) continue;
+            bool small = true;
+            for (size_t i = 0; i < n && small; i++)
+                if (root(i) == r && cmds[hud[i]].screen) small = cmds[hud[i]].y1 - cmds[hud[i]].y0 <= 8.5f;
+            if (!small) continue;
+            for (size_t i = 0; i < n; i++)
+                if (root(i) == r && cmds[hud[i]].screen) start_line[i] = 1, any_start_line = true;
+            start_y0 = std::min(start_y0, b.y0);   // anchored by the first frame's top: lines leave one by one
+        }
+    // elements with a new quad outside every group's box: their new quads inside a box are new as well
+    // (the popping lap time's glyphs over the TIME / best-lap element in its first frame)
+    std::vector<char> new_out(n, 0);
+    for (size_t i = 0; i < n; i++) {
+        const Cmd &c = cmds[hud[i]];
+        if (!c.screen || placed_before[i] || start_line[i]) continue;
+        bool in = false;
+        for (int k = 0; k < 6 && !in; k++) in = sticky_used[k] && in_box(c, sticky[k]);
+        if (!in) new_out[root(i)] = 1;
+    }
     std::vector<int> group_of(n, -1);
     for (size_t i = 0; i < n; i++) {
         if (!member[i]) continue;
         const Cmd &c = cmds[hud[i]];
         const Box &b = box[root(i)];
         int gi = -1;
-        if (moving[root(i)] == 1) continue;   // on the move: top screen
+        if (start_line[i]) { group_of[i] = START_LINES; continue; }
+        if (!c.screen) continue;   // models (needles): with their element's sprites, below
+        if (c.screen && shifted[i] && !frozen) continue;   // a rigidly moving piece of text: top screen, as it flies
+        if (moving[root(i)] == 1) gi = -2;   // on the move: top screen (unless kept, below)
         const bool too_big = b.x1 - b.x0 > W * 0.5f || b.y1 - b.y0 > H * 0.5f;   // fades, backdrops, the race-end place
         const float cx = (b.x0 + b.x1) * 0.5f, cy = (b.y0 + b.y1) * 0.5f;
-        if (!too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
+        if (gi == -1 && !too_big && (cx < W / 3.f || cx > W * 2.f / 3.f))             // the middle column stays on top
             gi = (cx > W / 2.f ? 3 : 0) + (cy < H / 3.f ? 0 : cy > H * 2.f / 3.f ? 2 : 1);
         // An element inside a group's box from earlier frames stays in that group, wherever its own centre
         // is: when the remaining time blinks (its digits at 356..399, 57..74 drawn every other moment), the
@@ -979,6 +1076,7 @@ void hud_layout() {
                     gi = k;
                     break;
                 }
+        if (frozen && gi == -2) continue;   // on the move while a window is up: top screen
         if (frozen) {   // a window is up (above): each draw by itself, only inside a group's box from before
             gi = -1;
             for (int k = 0; k < 6 && gi < 0; k++) {
@@ -988,10 +1086,33 @@ void hud_layout() {
                     (!c.screen || std::find(gt.begin(), gt.end(), c.tex) != gt.end()))
                     gi = k;
             }
-        } else if (gi >= 0 && c.screen && std::find(group_tex[gi].begin(), group_tex[gi].end(), c.tex) == group_tex[gi].end()) {
+        } else if (gi >= 0 && c.screen && !placed_before[i] && (new_out[root(i)] || !(sticky_used[gi] && in_box(c, sticky[gi])))) {
+            // new outside its group's box (nothing was at its place in the previous frame): the group grows
+            // only by what has stood still for a frame, so drawn on neither screen this once (a new
+            // best-lap row or a group's first frame: one frame late; the lap time popping out of a corner
+            // list or the LAST LAP banner on their way: then on the top screen, shifted / moving)
+            group_of[i] = HIDDEN;
+            continue;
+        }
+        if (!frozen && gi >= 0 && c.screen && std::find(group_tex[gi].begin(), group_tex[gi].end(), c.tex) == group_tex[gi].end()) {
             group_tex[gi].push_back(c.tex);
         }
         if (gi < 0 && frozen) continue;
+        if (gi < 0 && c.screen && unchanged[i]) {
+            // kept: a sprite of a group, unchanged since the previous frame, inside that group's box and
+            // with a texture it drew, stays with it while its element is merged with a message passing
+            // by (too big, central or moving: the lap group went to the top screen for a frame when the
+            // flying lap time touched it). Unchanged rules out the pause menu's sliding lines (the
+            // window freeze above covers the open menu).
+            for (int k = 0; k < 6 && gi < 0; k++)
+                if (sticky_used[k] && in_box(c, sticky[k]) &&
+                    std::find(group_tex[k].begin(), group_tex[k].end(), c.tex) != group_tex[k].end())
+                    gi = k;
+            if (gi >= 0) {
+                group_of[i] = gi;
+                continue;   // inside the box already: no growth
+            }
+        }
         if (gi < 0) {
             const Box &sb = sticky[GAUGES];
             if (!sticky_used[GAUGES] || c.x0 < sb.x0 - 1 || c.x1 > sb.x1 + 1 || c.y0 < sb.y0 - 1 || c.y1 > sb.y1 + 1) continue;
@@ -1007,6 +1128,24 @@ void hud_layout() {
         gr.b.x0 = std::min(gr.b.x0, c.x0); gr.b.y0 = std::min(gr.b.y0, c.y0);
         gr.b.x1 = std::max(gr.b.x1, c.x1); gr.b.y1 = std::max(gr.b.y1, c.y1);
         group_of[i] = gi;
+    }
+    // A model (a needle) goes where its element's sprites went: a group (none hidden at the race start
+    // would have made the needle alone the gauges' first box, then the dial moved the group), drawn
+    // nowhere with them, else as before: inside the gauges' box (or, a window up, any group's box) kept.
+    for (size_t i = 0; i < n; i++) {
+        const Cmd &c = cmds[hud[i]];
+        if (!member[i] || c.screen) continue;
+        int g = -1;
+        bool hidden = false;
+        for (size_t j = 0; j < n && g < 0; j++) {
+            if (j == i || root(j) != root(i) || !cmds[hud[j]].screen) continue;
+            if (group_of[j] >= 0 && group_of[j] < 6) g = group_of[j];
+            hidden |= group_of[j] == HIDDEN;
+        }
+        if (g < 0 && hidden) g = HIDDEN;
+        for (int k = frozen ? 0 : GAUGES; k <= GAUGES && g < 0; k++)
+            if (sticky_used[k] && in_box(c, sticky[k])) g = k;
+        group_of[i] = g;
     }
     bool changed = false;
     for (int k = 0; k < 6; k++) {
@@ -1034,8 +1173,13 @@ void hud_layout() {
         // pixels so every texel stays k x k pixels
         // (left groups by the band's edge: their boxes start at x 0 or 1 as elements come and go)
         const float ax = right ? gr.b.x1 : 0.f, bx = right ? BW - M : M;
-        const float ay = row == 0 ? gr.b.y0 : row == 2 ? gr.b.y1 : (gr.b.y0 + gr.b.y1) * 0.5f;
-        const float by = row == 0 ? M : row == 2 ? BH - M : ay * BH / H;
+        // (top-row groups by the band's top edge, the game's own rows 1:1 two pixels down — the HUD's top
+        // line is at y 2, so the screen margin stays 4: on a track without a record the top-right group is
+        // TIME / POS alone at first (y 45..94) and was anchored by that box, at the top of the screen; at
+        // the end of the first lap the best lap (y 2..) joined, the box grew upwards and TIME / POS moved
+        // down 43 px. Now they keep the game's place from the start, below the empty best-lap rows.)
+        const float ay = row == 0 ? 0.f : row == 2 ? gr.b.y1 : (gr.b.y0 + gr.b.y1) * 0.5f;
+        const float by = row == 0 ? M - 2.f : row == 2 ? BH - M : ay * BH / H;
         p.tx = std::round(bx - ax * k);
         p.ty = std::round(by - ay * k);
         out->x0 = gr.b.x0 * k + p.tx; out->x1 = gr.b.x1 * k + p.tx;
@@ -1080,20 +1224,35 @@ void hud_layout() {
     }
     hud_rects.clear();
     for (const Box &b : placed) hud_rects.push_back({b.x0, b.y0, b.x1, b.y1});
+    int start_elem = -1, hidden_elem = -1;
+    if (any_start_line) {   // 1:1, top left, the lines' left edge on the screen's (they slide out across it)
+        start_elem = static_cast<int>(elem_place.size());
+        elem_place.push_back({1.f, 0.f, std::round(M - start_y0)});
+    }
+    for (size_t i = 0; i < n; i++)
+        if (group_of[i] == HIDDEN) {   // off the bottom screen: drawn nowhere
+            hidden_elem = static_cast<int>(elem_place.size());
+            elem_place.push_back({1.f, -4096.f, 0.f});
+            break;
+        }
     for (size_t i = 0; i < n; i++) {
         if (group_of[i] < 0) continue;
         Cmd &c = cmds[hud[i]];
         c.bottom = true;
-        c.elem = static_cast<int>(-groups[group_of[i]].p.s - 1.f);
+        c.elem = group_of[i] == START_LINES ? start_elem
+               : group_of[i] == HIDDEN      ? hidden_elem
+                                            : static_cast<int>(-groups[group_of[i]].p.s - 1.f);
     }
     // MOTORACER_3DS_HUD_TRACE=1 (dev): per race frame, every HUD draw: B / T (bottom / top), group, box
-    static const bool trace = getenv("MOTORACER_3DS_HUD_TRACE") != nullptr;
+    static const bool trace = getenv("MOTORACER_3DS_HUD_TRACE") != nullptr;   // =2: the bottom screen's draws only
+    static const bool trace_bottom = trace && strcmp(getenv("MOTORACER_3DS_HUD_TRACE"), "2") == 0;
     if (trace) {
         char line[1024];
         int len = snprintf(line, sizeof line, "hud trace %u:", race_frames);
         len += snprintf(line + len, sizeof line - len, " window %d frozen %d", window, frozen);
         for (size_t i = 0; i < n && len < 900; i++) {
             const Cmd &c = cmds[hud[i]];
+            if (trace_bottom && !c.bottom) continue;
             len += snprintf(line + len, sizeof line - len, " %c%d[%.0f,%.0f %.0fx%.0f]", c.bottom ? 'B' : 'T', group_of[i], c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0);
         }
         log("%s\n", line);
@@ -1300,7 +1459,10 @@ float race_conv(const std::vector<Cmd> &cmds) {
 // else replayed here (after the render thread, if any, is idle).
 void render(bool present, bool race) {
     const uint64_t t0 = svcGetSystemTick();
-    if (race) hud_layout();
+    // MOTORACER_3DS_HUD=0 (dev): the race HUD stays on the top screen where the game draws it (the
+    // original arrangement, for comparisons with the bottom-screen layout)
+    static const bool hud_bottom = [] { const char *e = getenv("MOTORACER_3DS_HUD"); return !e || strcmp(e, "0") != 0; }();
+    if (race && hud_bottom) hud_layout();
     if (present) {
         dump_cmds(race);
         all_frames++;
