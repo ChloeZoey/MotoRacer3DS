@@ -2,7 +2,7 @@
 # 3DS QA scenarios (docs/qa/3ds-checklist.md): Azahar runs with scripted input, then log / image checks.
 #   scripts/3ds/qa/qa.sh <out dir> <scenario|all|report> ...
 #   QA_3DSX=<.3dsx> (default build/3ds/motoracer.3dsx), QA_CHECK_ONLY=1 re-checks existing runs.
-# Scenarios: build cia menus name_kbd demos race stereo timeout practice link o3ds track_<n> tracks
+# Scenarios: build cia menus menu_styles name_kbd demos race stereo timeout practice link o3ds track_<n> tracks
 # Each writes <out>/<scenario>.log / .shots/ (scripts/3ds/qa/run.sh) and appends check records to
 # <out>/results.jsonl; "report" writes <out>/report.md and <out>/sheet.png.
 # Notes on scripted input (Azahar, New 3DS):
@@ -221,6 +221,46 @@ s_link() {   # main menu -> Play Link -> sessions (no protocol page on the 3DS) 
     $CK note L4 MANUAL "two desktop instances over UDP: 31-link-multiplayer.md (desktop build)"
     $CK note L6 MANUAL "two consoles"
 }
+# the bottom-screen styles, touch and the pad on every page (docs/notes/30-3ds-port.md, "Menus: every page by
+# button"): MIRROR (the default) taps Options, Recomp (Info), Data disk, Solo, Link; Select cycles the styles
+# on Options, the bike page and the lobby; B leaves the TOP 5 page; the lobby's Messages tap opens the keyboard; a PANEL tile tap;
+# B leaves Options (its Accept). The audit lines must all end "with the fill none".
+s_menu_styles() {
+    local h="45000 A 3500 START"                     # name page: keep DSI -> main menu
+    h="$h 7000 T:163,223"                            # tap Options
+    h="$h 5000 SELECT 2500 SELECT 2500 SELECT"       # Options: panel, buttons, mirror
+    h="$h 2000 DOWN 600 DOWN 600 B"                  # D-pad, B = Accept -> main menu
+    h="$h 6000 T:163,223 5000 T:42,220"              # Options, tap Recomp (Info)
+    h="$h 4000 DOWN 600 DOWN 600 DOWN 600 B"         # Recomp rows, B closes it
+    h="$h 2000 T:168,220 5000 B"                     # tap Data disk (page 23), B
+    h="$h 4000 B 5000 T:80,130"                      # B (Accept) -> main menu, tap Solo
+    h="$h 5000 A 6000 DOWN 600 A"                    # Single race; DOWN = Top 5, A -> TOP 5 page
+    h="$h 6000 B 5000 B 5000 A 6000 A"               # B leaves TOP 5, B to select mode, A, A = Continue -> bike page
+    h="$h 6000 SELECT 3000 SELECT 3000 SELECT 2000 B"   # bike page: panel / buttons / mirror, B back
+    h="$h 5000 B 4000 RIGHT 600 A 6000 B"            # select mode: RIGHT, A, B
+    h="$h 4000 B 5000 T:235,130"                     # main menu, tap Link -> sessions
+    h="$h 6000 A"                                    # New game -> lobby
+    h="$h 6000 T:200,60"                             # tap Messages -> keyboard (dev text)
+    h="$h 3000 SELECT 3000 T:40,40"                  # panel; tap the first tile
+    h="$h 3000 SELECT 3000 SELECT 2000 DOWN 600 DOWN 600 RIGHT 1000 B"   # buttons, mirror, D-pad, B = Disconnect
+    h="$h 5000 B 6000 DOWN 600 DOWN 600 RIGHT 600 A"   # sessions -> main menu -> Exit
+    QA_UNTIL="guest exited" run menu_styles 290 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 MOTORACER_MENU_AUDIT=1 \
+        MOTORACER_GPU_STATS=1 "MOTORACER_SWKBD_TEXT=hello" "MOTORACER_FAKE_HID=$h" \
+        "MOTORACER_3DS_SHOT=$(seq -s' ' 40000 1000 280000)"
+    hangcheck menu_styles
+    local l; l=$(L menu_styles)
+    $CK log T1 "$l" --want 'menu audit: page 11' --want 'menu audit: page 6' --want 'menu audit: page 10' \
+        --want 'B / Escape clicks its Accept button' --want 'page 9: A / B click its only button' --want 'menu: page 10' --forbid 'with the fill [0-9]' "${COMMON_FORBID[@]}"
+    $CK log T2 "$l" --want 'Select -> bottom screen style panel' --want 'Select -> bottom screen style buttons' \
+        --want 'Select -> bottom screen style mirror'
+    $CK log T3 "$l" --want 'input: touch 163,223' --want 'touch -> mouse button down' --want 'menu: page 11' \
+        --want 'menu: page 23' --want 'menu: page 7'
+    $CK log T5 "$l" --want 'text field: keyboard' --want 'lobby chat: "hello"'
+    $CK nonblack T3 $(shots menu_styles bot | sed -n '30,60p')
+    $CK log X1 "$l" --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
+    $CK note T4 MANUAL "panel tiles: bottom shots in $OUT/menu_styles.shots (QA visual review)"
+    $CK note T6 MANUAL "focus box: top / bottom shots in $OUT/menu_styles.shots after D-pad presses (QA visual review)"
+}
 s_link_uds() {   # two emulators in a private room (scripts/3ds/link_test.sh of the transport work), if present
     if [ ! -f "$HERE/scripts/3ds/link_test.sh" ]; then
         $CK note L5 NT "no scripts/3ds/link_test.sh on this branch (two-emulator UDS test is manual)"; return
@@ -339,7 +379,7 @@ s_report() {
 
 for s in "$@"; do
     case $s in
-    all) for t in build cia cia3d menus name_kbd practice link link_uds uds_mock timeout race throttle_A throttle_ZR stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
+    all) for t in build cia cia3d menus menu_styles name_kbd practice link link_uds uds_mock timeout race throttle_A throttle_ZR stereo demos tracks o3ds report; do QA_HERE=$HERE bash "$0" "$OUT" "$t"; done ;;
     tracks) for n in 0 1 2 3 4 5 6 7 8 9; do s_track "$n"; done ;;
     track_*) s_track "${s#track_}" ;;
     cia3d) s_cia 3d ;;

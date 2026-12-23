@@ -161,9 +161,10 @@ CMake `MOTORACER_LINK`: on by default for the 3DS, off elsewhere (`-DMOTORACER_L
     pointer over the panel (the game's own way); `MOTORACER_SWKBD_TEXT` (dev) stands in for the 3DS
     keyboard on Y there too.
   - `MOTORACER_MENU_DUMP=1` (dev) logs the items (box, shortcut, mask) and every cursor change.
-- Touch (bottom screen as a mouse) was not added: the menus are drawn on the top screen and the bottom
-  screen shows nothing matching them, so a tap would have no visible target; D-pad navigation covers
-  every item.
+- Touch: since 2026-12-22 the bottom screen shows the page in the menus (MIRROR, the default) or its
+  items as tiles (TOUCH PANEL), and a tap is a mouse click; a tap on the lobby's Messages panel opens the
+  keyboard as Y does (docs/notes/30-3ds-port.md, "Menus: every page by button, the bottom screen and
+  touch"). The D-pad still covers every item.
 
 ## Tested (navigation and chat)
 - Desktop, two instances (UDP), pad buttons only (autokeys `PAD:`) from the intro to the race: A hosts

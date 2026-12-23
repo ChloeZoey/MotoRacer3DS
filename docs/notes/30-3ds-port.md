@@ -344,9 +344,8 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   The runtime gives their items D-pad links laid out as on screen (`menu_nav.cpp`, the game's own key
   handler moves the highlight, A clicks); Y in the lobby opens the software keyboard for a chat line
   (fed to the game a character per frame from the page's own hook; `MOTORACER_SWKBD_TEXT` works for it).
-- Touch screen: unused for now (the bottom screen is the graphics backend's: race HUD). Taps as mouse
-  clicks in the 640x480 menus would need the bottom screen to show the menu (they are drawn on the top
-  screen); not done for Play Link, whose pages work with the D-pad.
+- Touch screen and the bottom screen in the menus: see "Menus: every page by button, the bottom screen
+  and touch" below (until 2026-12-22 the bottom screen was black in the menus and touch did nothing).
 - `MOTORACER_FAKE_HID` (dev, env.txt): a script of 3DS button presses replacing the real HID state
   (`3000 A 500 +ZR 2000 -ZR CL START`: ms waits, taps, +press / -release; CL CR CU CD = Circle Pad held
   fully left / right / up / down). Exercises the real path (HID state → SDL events and gamepad state →
@@ -354,6 +353,99 @@ subset), `runtime/src/platform/n3ds.cpp` (plat::Host), `runtime/src/n3ds/ogg_3ds
   At its end the real HID state comes back, except that buttons still held (a script ending in `+ZR`) stay
   held (`script done, buttons held to the end`): before 2026-12-22 they were let go at once, so the Play
   Link test's "ZR held" race ran without throttle (QA R8, docs/notes/31-link-multiplayer.md).
+  Touch (2026-12-22): `T:x,y` taps the bottom screen at (x, y) (pixels 0-319 / 0-239, held 80 ms), `+T:x,y`
+  touches or drags there, `-T` lifts the stylus; with `MOTORACER_INPUT_LOG=1` the log shows `input: touch
+  x,y`, `touch -> mouse button down / up`, `touch released`.
+
+### Menus: every page by button, the bottom screen and touch (2026-12-22)
+Owner (New 3DS): "Certain menus, especially the Play Link new game menu seems to expect a mouse and
+keyboard. There are menus in the game that are still not button friendly." Three ways were asked for, each
+to be offered if possible: (1) the menu screen on both screens, (2) the touch-friendly elements on the bottom
+screen, (3) the menus made button friendly. All three are in, as bottom-screen styles the player switches
+(the D-pad / A / B work in all three).
+
+**Audit** (`MOTORACER_MENU_AUDIT=1`, dev: per page, the items the pad cannot reach — no link of the game
+leads there and no key the pad sends (Enter = A, Escape = B / Start, the arrows) is their shortcut — with the
+game's links and with the runtime's fill below; plus the earlier surveys, "Menus with the pad" above and
+31-link-multiplayer.md). What is mouse- or keyboard-only in the game, and where it stands now:
+| Page | Needed the mouse / a keyboard | Now |
+|---|---|---|
+| Play Link "new game" | There is no form: New game creates the session at once, named after the player's name (the ENTER YOUR NAME page), 8 riders, no password (31-link-multiplayer.md). | — |
+| Play Link lobby (8) | Every item mouse-only (masks 0xffffffff): Disconnect, the 8 ready lights, the mode bar, A-T, the Features / track / laps arrows, Start / Validate; the chat line takes typed characters only with the mouse pointer over the Messages panel (the "_" there). | D-pad links (2026-12-19); Y types a message (system keyboard); the bottom screen says so (BUTTONS), a tap on the Messages panel opens the keyboard (MIRROR), a Messages tile (PANEL). |
+| Play Link games (7) | Join / the list / Refresh mouse-only; Up / Down were the scroll arrows' shortcuts. | D-pad links, X refreshes (earlier). |
+| Main menu (3) | Reverse / Pocket toggles (when unlocked) had no links. | Linked (18-main-menu-modes.md). |
+| Select race (6) | Laps − / + (numpad shortcuts), TIME ATTACK: no links. | Linked, L / R / X (earlier). |
+| Choose bike (10) | A-T / M-T: no links. | Linked, X (earlier). |
+| Options (11) | B did nothing: no Escape item (only Accept leaves). The config button had no Right link. | B clicks Accept (`menu: page 11: B / Escape clicks its Accept button`); Right from config goes to Accept (fill). |
+| TOP 5 records (9, from select race) | Its one button (Back) has no key and the page starts in mouse mode: A / B / Start did nothing until an arrow put the cursor on it. | A and B click it (`menu: page 9: A / B click its only button`); any page with a single button and no key gets the same, except the title. |
+| Controls (12) | Its rows pick the row to rebind (mouse); the 3DS does not rebind. | Unchanged on purpose: read-only, B / Start leave (no fill, no tiles for the rows). |
+| ENTER YOUR NAME (15) | Typing. | Letter grid by D-pad (A types, B deletes, Start OK), Y = system keyboard (earlier). |
+| TOP 5 entry (9, after a race) | Typing the initials. | D-pad picker, Y / automatic system keyboard (earlier). |
+| Every other page reached (title 14, select mode 5, select race 6, the Recomp page, Data disk 23) | — | The audit finds nothing the pad cannot reach. |
+Not reached by the scripts (no audit line): the championship's standings / unlock pages and the end-of-race
+results; their keys were checked by earlier work.
+
+**Style 3, BUTTONS** (every style has this part):
+- `game_hook_menu_key` (`menu_nav.cpp`, hook at the key handler's entry 0x40a0f0: thiscall menu, key; it
+  runs before the handler reads the cursor item's mask): an arrow with no usable link from the cursor item
+  gets the nearest item on screen that way (the Play Link pages' rule: centres clearly that way, gap that
+  way + 3x the gap across); a link of the game is replaced only when the nearest item that way is one no
+  link of the page reaches at all. Links the game has to reachable items stay, so pages that already worked
+  keep their exact moves. Skipped: the name page (its own grid), the Play Link pages (fully linked by
+  `game_hook_link_menu_nav`, whose empty games rows must stay out of reach), the controls page. An item's
+  shortcut still wins (the track / bike arrows' Left / Right). Escape (B, Start) on a page whose Back button
+  has no Escape shortcut gets one for that key; on Options the Accept button (not while it shows the Recomp
+  page, which closes on Escape itself and whose Back is the same sprite). `MOTORACER_MENU_FILL=0` (dev) off.
+- A focus box (yellow, 1 px, black edge) around the item the D-pad selected, on the top screen (both eyes,
+  at the cards' depth) and on the mirrored page: the game's own highlight is a colour change that is easy to
+  miss on small items (the lobby's arrows and lights). Only in keyboard mode (none while the stylus / mouse is
+  in charge). `MOTORACER_MENU_FOCUS=0` (dev) hides it.
+- The bottom screen lists what the buttons do on the page (`game::menu_help`): D-pad / A / B, and per page
+  L/R LAPS, X TIME ATTACK, X AUTOMATIC / MANUAL, X REFRESH THE GAMES, Y TYPE A MESSAGE; the name and initials
+  pages their own; the main menu has no B (it would quit). Text: libctru's console font (8x8,
+  `consoleGetDefault()->font`, MSB = left pixel), one 512x8 L8 texture per line, cached (24, reused once the
+  GPU is past the frames that drew them). Touch does nothing in this style.
+
+**Style 1, MIRROR**: the menu page on the bottom screen too, the top keeps its 3D. The 640x480 page is shown
+at 320x240 on both (the top's 4:3 picture is 320x240 of its 400x240), so the bottom copy is 1:1 and touch maps
+1:1 onto the game's mouse: page = touch * 2.
+- CPU-drawn pages (most): the same 320x240 texture drawn once more on the bottom target (`gpu_3ds.cpp`).
+  Direct3D menu frames (the bike page's rider, the name page's letters, page transitions): the frame's
+  commands replayed a second time onto the bottom target with the mirror map (`Pass::Mirror` in
+  `d3d_c3d.cpp`'s replay; flat, no eye shift), the CPU picture of the frame as a scaled quad.
+- Touch: `sdl_3ds.cpp` sends the touch screen as the SDL mouse in bottom-screen pixels;
+  `host::gpu::window_to_game` -> `n3ds_menu::touch_to_game` maps them to the page; the window code sends
+  WM_MOUSEMOVE / WM_LBUTTONDOWN / UP as on a PC. The game clicks the item its per-frame hover test last put
+  the cursor on (not the one under the pointer at the press): a move and a press in the same frame clicked
+  the previous cursor item (first try: a tap on Play Link opened Solo). The button now goes down only two
+  frames (and 40 ms) after the move; a shorter tap is pressed and let go late.
+- Text field: a tap on the lobby's Messages panel opens the system keyboard (as Y), not a click.
+- In races the bottom screen is the HUD again (touch ignored there).
+
+**Style 2, TOUCH PANEL**: the page's clickable items as tiles on the bottom screen, the full page on the
+top. Each tile shows its item cut from the page's picture with what is around it (the box with a margin,
+at least 64x44 page pixels, enlarged to fill the tile but never below the top's half size; a text item — an
+option's value or its − / + — takes its row's label to its left), in the page's reading order; a tap
+points the mouse at the item's centre (the same click path as MIRROR). The D-pad's item has a yellow frame.
+The lobby gets a Messages tile (keyboard). Grid: about sqrt(1.4 n) columns, two columns on pages of
+wide rows (Options). Limits, from the shots: good on button pages (main menu, select mode, bike page, the
+Play Link pages: 4-17 tiles); on Options (23 items in 2 x 12 tiles) the rows are as small as on the top
+screen and the tiles add little over MIRROR; tiles are cut from the page's CPU-drawn picture, so 3D models
+are not in them (the bike page's rider; the name page uses MIRROR instead, its letters being 3D).
+
+**Switching**: the Recomp page (Options › Recomp) row BOTTOM SCREEN (BUTTONS / MIRROR / TOUCH PANEL), or
+Select on any menu page (`game::menu_select_button`; in races Select stays the speedometer). Saved as
+`MenuStyle=buttons|mirror|panel` in motoracer.ini [Recomp]; `MOTORACER_MENU_STYLE=0|1|2` (dev) overrides.
+Default: MIRROR (every page tappable as on a PC, nothing to learn; the buttons work as well).
+
+**Cost** (Azahar New 3DS, `MOTORACER_GPU_STATS`, 20 s per style, run fps2):
+| Page | BUTTONS | MIRROR | PANEL |
+|---|---|---|---|
+| Main menu (CPU-drawn) | 59.8 fps, replay CPU 7.07 ms | 59.8 fps, 7.00 ms | 59.8 fps, 7.45 ms |
+| Bike page (Direct3D, 3D rider) | 46.7 fps, replay CPU 2.0-2.2 ms, ~16k draws / 5 s | 46.5 fps, 3.3-3.5 ms, ~32k draws / 5 s | 46.7 fps, 2.5-2.8 ms |
+GPU time per frame unchanged (0.51 / ~1.3 ms). The replay runs on the render thread (core 2), so the
+mirror's +1.3 ms there does not slow the game thread; fps unchanged (the bike page is game-thread bound).
+Races: nothing changes (the snapshot says "not a menu").
 
 ### APT (HOME, sleep, power)
 - `aptMainLoop()` runs at the start of every HID poll (the game thread polls events every frame and in

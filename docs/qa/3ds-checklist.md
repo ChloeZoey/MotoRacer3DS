@@ -43,6 +43,18 @@ replay and CIA checks, report, contact sheet).
 | M3 | No depth pop on transitions (bike page) | auto:stereo_menus + manual | rider disparity small (1-3 px) from its first frame; no jump between shots |
 | M4 | Left and right eyes differ in stereo, equal in mono | auto:stereo_menus, auto:boot | stereo: topl != topr; mono: topr unused or equal |
 
+## Menus by button, bottom screen, touch (docs/notes/30-3ds-port.md, "Menus: every page by button")
+| ID | Check | How | Expected |
+|---|---|---|---|
+| T1 | Every page reachable by the pad (the D-pad reaches every clickable item; B leaves where the page has a way back) | auto:menu_styles (`MOTORACER_MENU_AUDIT=1`) | every `menu audit:` line ends `with the fill none`; Options: `B / Escape clicks its Accept button`, main menu reached; TOP 5: `page 9: A / B click its only button`, back on select race |
+| T2 | Select switches the bottom-screen style on menu pages (BUTTONS / MIRROR / TOUCH PANEL), saved | auto:menu_styles + manual | `Select -> bottom screen style panel / buttons / mirror`; bottom shots: page copy (MIRROR), tiles (PANEL), button list (BUTTONS); Recomp page row BOTTOM SCREEN shows the same; after a restart the style is kept |
+| T3 | MIRROR: the page on the bottom screen, a tap clicks what is under it | auto:menu_styles | bottom shot = the top's 4:3 picture; taps on Options / Solo / Link open those pages (`input: touch`, `menu: page 11 / 5 / 7`) |
+| T4 | TOUCH PANEL: the page's items as tiles, a tap clicks that item | auto:menu_styles + manual | tiles in the bottom shot (main menu 4, lobby 17 + Messages); a tile tap changes the page / the lobby setting |
+| T5 | Lobby text field: a tap on Messages (MIRROR) or its tile (PANEL) opens the keyboard; Y in every style | auto:menu_styles (`MOTORACER_SWKBD_TEXT`) | `(text field: keyboard)`, `lobby chat: "hello"` |
+| T6 | Focus box around the D-pad's item, top screen (and the mirrored page) | auto:menu_styles (shots) + manual | yellow box on the selected item after a D-pad press; none while the stylus is in charge; stereo: at the cards' depth |
+| T7 | Races keep the HUD on the bottom screen whatever the style | auto:race / tracks | race bottom shots unchanged (H1-H3) |
+| T8 | Menu fps per style (Azahar, relative) | manual / `fps` run in the notes | no fps change; MIRROR on Direct3D pages: render-thread replay about +1.3 ms |
+
 ## Options
 | ID | Check | How | Expected |
 |---|---|---|---|
