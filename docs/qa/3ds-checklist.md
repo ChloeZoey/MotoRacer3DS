@@ -108,7 +108,7 @@ Two-emulator UDS and console checks are owned by the Play Link transport work; u
 | ID | Check | How | Expected |
 |---|---|---|---|
 | L1 | Play Link goes straight to the session page | auto:link | after Play Link: session page (no connection-type page), UDS init ok |
-| L2 | Refresh / search button on the session page | auto:link (MENU_DUMP item list + shot) | a refresh item exists and A on it rescans |
+| L2 | Refresh / search on the session page (X: REFRESH in the header) | auto:link (X pressed on the games page) + shots | a refresh item exists and A on it rescans |
 | L3 | Host a game (New game -> lobby) | auto:link | lobby reached, no windowed switch (`flags 11` stays) |
 | L4 | Two desktop instances over UDP race each other | manual / desktop script (31-link-multiplayer.md) | both reach the race |
 | L5 | Two emulators over UDS | auto:link_uds (`scripts/3ds/link_test.sh`: two Azahar instances in a private room) | host `Open (create`, join `Open (join) -> ok`, both reach `first Blt present (race)` |

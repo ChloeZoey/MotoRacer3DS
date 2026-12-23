@@ -207,12 +207,13 @@ s_link() {   # main menu -> Play Link -> sessions (no protocol page on the 3DS) 
     local k="5000 ESC 4000 ESC 4000 ENTER 3000 ENTER 4000 LEFT 800 RIGHT 800 ENTER 7000 ENTER 30000"
     k="$k ESC 4000 ESC 4000 ESC 4000 ESC"              # lobby -> sessions -> main menu -> ESC = Exit
     QA_UNTIL="guest exited" run link 200 MOTORACER_INPUT_LOG=1 MOTORACER_MENU_DUMP=1 MOTORACER_NET_LOG=1 \
-        "MOTORACER_SWKBD_TEXT=QA here" "MOTORACER_FAKE_HID=44000 Y 3000 Y 3000 Y 3000 Y 3000 Y 3000 Y" \
+        "MOTORACER_SWKBD_TEXT=QA here" "MOTORACER_FAKE_HID=24500 X 19500 Y 3000 Y 3000 Y 3000 Y 3000 Y 3000 Y" \
         "MOTORACER_AUTOKEYS=$k" "MOTORACER_3DS_SHOT=$(seq -s' ' 44000 1500 200000)"
     hangcheck link
     local l; l=$(L link)
     $CK log L1 "$l" --want 'menu: page 7' --forbid 'menu: page 2$'
-    $CK note L2 MANUAL "session page refresh / search item: menu dump of page 7 in $l and shots (QA review)"
+    $CK log L2 "$l" --want 'session page: X -> refresh the list of games' --want 'net: session list refresh requested'
+    $CK note L2 MANUAL "session page header shows X: REFRESH (shots in $OUT/link.shots, ~44-47 s)"
     $CK log L3 "$l" --want 'DirectPlay: Open \(create' --want 'net: (hosting|local wireless network up)' --want 'flags 11' --forbid 'flags 8\b' "${COMMON_FORBID[@]}"
     $CK log X2 "$l" --want 'guest exited with code 0' "${COMMON_FORBID[@]}"
     $CK log L3 "$l" --want 'lobby chat: "QA here"'
