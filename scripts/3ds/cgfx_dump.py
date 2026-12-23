@@ -1,6 +1,6 @@
 r"""Prints the structure of a CGFX (a HOME Menu banner model) as text, to compare banners.
 
-    python -I scripts/3ds/cgfx_dump.py <file.cgfx | banner.bnr | file.cia> [--full]
+    python -I scripts/3ds/cgfx_dump.py <file.cgfx | banner.bnr | file.cia> [--full | --proven]
 
 A .bnr / CBMD (or a .cia's ExeFS banner) is unpacked first (its common CGFX, LZ11). The layout follows
 skyfloogle/pycgfx's cgfx.hexpat (EveryFileExplorer / Ohana3DS): DATA's dictionaries, the models
@@ -10,6 +10,8 @@ Also checks what the HOME Menu cannot survive or what would read past a buffer: 
 vertex count, a stream whose size does not match its vertex count, skinning, textures over 256 px or
 not RGBA4/ETC1, a CGFX over 512 KiB. Lines starting with "!" are such problems. A debugging tool:
 nothing of a game goes into the repository, the input is a file you made.
+--proven: only compares the structure with what has loaded on a console (PROVEN below) and exits 1
+when it is outside that; cgfx_banner.py refuses (flat banner instead) any CGFX this rejects.
 """
 import struct
 import sys
@@ -94,6 +96,9 @@ def load(path):
 class Dump:
     def __init__(self, b, full=False):
         self.b, self.full, self.out, self.problems = b, full, [], []
+        # what proven() compares with the hardware-tested banners
+        self.facts = {'models': [], 'textures': [], 'materials': [], 'meshes': 0, 'lights': [], 'bones': [],
+                      'anims': {}}
 
     # --- reading ---------------------------------------------------------------------------------
     def u32(self, o): return struct.unpack_from('<I', self.b, o)[0]
@@ -156,6 +161,7 @@ class Dump:
         b = self.b
         hsize, rev, fsize, nblk = self.u16(6), self.u32(8), self.u32(12), self.u32(16)
         self.p(0, f'CGFX rev {rev:#x} header {hsize:#x} size {fsize} ({len(b)} read) blocks {nblk}')
+        self.facts['size'] = fsize
         if fsize > 0x80000:
             self.bad(f'CGFX is {fsize} bytes (HOME Menu limit 0x80000)')
         d = hsize
@@ -171,6 +177,9 @@ class Dump:
             self.p(1, f'DATA[{i}] {nm}: {[n for n, _ in sect[nm]]}')
         imag = b.find(b'IMAG', d + self.u32(d + 4))
         self.p(1, f'DATA size {self.u32(d + 4)}; IMAG at {imag:#x}' if imag >= 0 else '; no IMAG')
+        self.facts['models'] = [n for n, _ in sect['models']]
+        for kind in ('skeletal_anims', 'material_anims', 'visibility_anims', 'camera_anims', 'light_anims'):
+            self.facts['anims'][kind] = [n for n, _ in sect[kind]]
         for n, a in sect['models']:
             self.model(n, a)
         for n, a in sect['textures']:
@@ -184,6 +193,7 @@ class Dump:
             # pycgfx's CFLT: enabled +0xB4, type +0xB8, ambient / diffuse / specular0 / 1 as floats from
             # +0xBC, the same as bytes from +0xFC, direction +0x10C
             cols = [self.fs(a + 0xBC + 16 * i, 4) for i in range(2)]
+            self.facts['lights'].append((n, self.u32(a), self.u32(a + 0xB8)))
             self.p(1, f'CFLT {n} type {self.u32(a):#x} enabled {self.u32(a + 0xB4)} light type '
                       f'{self.u32(a + 0xB8)} ambient {self.f(cols[0])} diffuse {self.f(cols[1])} '
                       f'direction {self.f(self.fs(a + 0x10C, 3))}')
@@ -223,6 +233,7 @@ class Dump:
         for mname, m in mats:
             self.material(mname, m)
         shapes = self.ptrs(a + 0xC4)
+        self.facts['meshes'] += len(self.ptrs(a + 0xB4))
         for i, m in enumerate(self.ptrs(a + 0xB4)):
             self.p(2, f'mesh {i} {self.str(m + 0xC)!r}: type {self.u32(m):#x} shape {self.u32(m + 0x18)} '
                       f'material {self.u32(m + 0x1C)} visible {b[m + 0x24]} priority {b[m + 0x25]} '
@@ -244,6 +255,8 @@ class Dump:
                   f'translucency {self.u32(m + 0x20)} cull {self.u32(m + 0x104 + 4)} '
                   f'used coords {self.u32(m + 0x168)}')
         cols = [self.fs(m + 0x24 + 16 * i, 4) for i in range(11)]
+        fact = {'name': name, 'mappers': 0, 'shader': None, 'lighting': None}
+        self.facts['materials'].append(fact)
         self.p(3, 'colours emi/amb/dif/spec0/spec1 ' + ' '.join(self.f(c) for c in cols[:5]) +
                ' const0 ' + self.f(cols[5]))
         self.p(3, f'depth flags {self.u32(m + 0x118):#x} blend mode {self.u32(m + 0x12C)}')
@@ -251,6 +264,7 @@ class Dump:
             t = self.ptr(m + 0x274 + 4 * i)
             if t is None:
                 continue
+            fact['mappers'] += 1
             tx = self.ptr(t + 8)
             linked = self.str(tx + 0x18) if tx is not None and self.u32(tx) == 0x20000004 else None
             samp = self.ptr(t + 0xC)
@@ -263,11 +277,13 @@ class Dump:
         if sh is not None:
             st = self.u32(sh)
             ref = self.str(sh + 0x18) if st == 0x80000001 else None
+            fact['shader'] = ref
             self.p(3, f'shader: type {st:#x} name {self.str(sh + 0xC)!r} reference {ref!r}')
         else:
             self.bad(f'{name}: no shader')
         fsh = self.ptr(m + 0x288)
         if fsh is not None:
+            fact['lighting'] = self.u32(fsh + 0x10)
             self.p(3, f'fragment lighting flags {self.u32(fsh + 0x10):#x} layer {self.u32(fsh + 0x14)} '
                       f'fresnel {self.u32(fsh + 0x18)} bump tex {self.u32(fsh + 0x1C)} mode '
                       f'{self.u32(fsh + 0x20)}')
@@ -308,7 +324,9 @@ class Dump:
                 n = size / (sz * ncomp) if sz and ncomp else 0
                 self.p(3, f'stream {uname}: fmt {fmt:#x} x{ncomp} scale {scale} {size} bytes = '
                           f'{n:g} vertices, flags {flags} buffer {self.u32(va + 0xC)} loc '
-                          f'{self.u32(va + 0x10):#x} offset {self.u32(va + 0x30)}')
+                          f'{self.u32(va + 0x10):#x} offset {self.u32(va + 0x30)} at {data or 0:#x}')
+                if data is not None:
+                    self.facts.setdefault('buffers', []).append(data)
                 if n != int(n):
                     self.bad(f'shape {i} {uname}: size not a whole number of vertices')
                 if nverts is None:
@@ -357,7 +375,9 @@ class Dump:
                     self.p(5, f'index stream fmt {fmt:#x} mode {mode} visible {vis} {count} indices '
                               f'({count / 3:g} triangles) range [{min(idx) if idx else "-"}, '
                               f'{max(idx) if idx else "-"}] buffer {self.u32(ix + 0x10)} loc '
-                              f'{self.u32(ix + 0x14):#x}')
+                              f'{self.u32(ix + 0x14):#x} at {data or 0:#x}')
+                    if data is not None:
+                        self.facts.setdefault('buffers', []).append(data)
                     if fmt not in (0x1401, 0x1403, 5121, 5123):
                         self.bad(f'shape {i}: index format {fmt:#x}')
                     if count % 3:
@@ -374,6 +394,7 @@ class Dump:
         for n, a in bones:
             rel = lambda o: addr.get(self.ptr(a + o), None if self.ptr(a + o) is None else '?')  # noqa: E731
             bb = self.u32(a + 0xD4)
+            self.facts['bones'].append((n, rel(0x10), BILLBOARD[bb] if bb < 7 else bb))
             self.p(3, f'bone {n!r}: flags {self.u32(a + 4):#x} joint {self.s32(a + 8)} parent id '
                       f'{self.s32(a + 0xC)} parent {rel(0x10)!r} child {rel(0x14)!r} prev {rel(0x18)!r} '
                       f'next {rel(0x1C)!r} billboard {BILLBOARD[bb] if bb < 7 else bb}')
@@ -392,6 +413,7 @@ class Dump:
         img = self.ptr(t + 0x38)
         size, data = self.lst(img + 8)
         fname = TEXFMT[fmt] if fmt < len(TEXFMT) else fmt
+        self.facts['textures'].append((name, w, h, fname, size, data))
         self.p(1, f'TXOB {name}: {w}x{h} {fname} gl {glf:#x}/{glt:#x} mips {mips} loc {loc:#x} '
                   f'{size} bytes (image {self.u32(img + 4)}x{self.u32(img)}, bpp {self.u32(img + 0x14)}) '
                   f'at {data:#x}')
@@ -452,11 +474,93 @@ class Dump:
         self.p(3, f'{field}: {start:g}..{end:g} repeat {pre}/{post} flags {flags:#x} ' + ' '.join(segs))
 
 
+# --- the hardware-proven structure ---------------------------------------------------------------------------
+# What the HOME Menu has shown on a console without freezing: our banners v2 and v3 (owner's New 3DS,
+# 2026-12-22) and ClouDS Music's banner.cgfx (same pycgfx). Anything outside it has either frozen the
+# whole console (v1: two 256x256 textures; v4: a 256x128 texture, three textures, RGBA5551) or has never
+# been on one. Values (colours, light direction, vertex positions, normals, uvs, curve keys) are not
+# structure and are not checked here.
+PROVEN = {
+    'max_size': 0x80000,            # 3dbrew CBMD; ClouDS's is 338 KB, v3's 141 KB
+    'models': ['COMMON'],
+    'max_textures': 2,              # v3 2, ClouDS 2 (v4's 3 froze)
+    'tex_formats': {'RGBA4'},       # every loaded banner (v4's RGBA5551 froze; RGBA8 is broken)
+    'max_tex_side': 128,            # v3 128x128, ClouDS 128x64 + 128x128 (v1's 256x256, v4's 256x128 froze)
+    'max_tex_bytes': 0x10000,       # v3 64 KiB, ClouDS 48 KiB (v4 104 KiB, v1 256 KiB froze)
+    'tex_align': 128,               # texture data offset in the file: 0 mod 128 in every banner that loaded
+                                    # (v2, v3, ClouDS, bannertool's flat one), 48 / 96 in both that froze
+                                    # (v1, v4); vertex / index buffers are 16-aligned in all of them
+    'max_materials': 4,             # v3 2, ClouDS 4 (2 of them untextured)
+    'max_mappers': 1,               # one texture per material
+    'max_meshes': 4,                # v3 3, ClouDS 4
+    'shader': 'DefaultShader',
+    'lighting_flags': 0,            # matte, no LUTs (as ClouDS's converter leaves them)
+    'lights': 1,                    # pycgfx's TheLight, directional
+    'bone_chain': [('Scene root', None), ('COMMON', 'Scene root'), ('name', 'COMMON'), ('world', 'COMMON')],
+    'anims': {'skeletal_anims': ['COMMON'], 'material_anims': [], 'visibility_anims': [], 'camera_anims': [],
+              'light_anims': []},
+}
+
+
+def proven(b):
+    """[deviations of the CGFX bytes b from PROVEN, and the dump's own problems]; empty = proven form."""
+    d = Dump(b)
+    d.run()
+    f, P = d.facts, PROVEN
+    out = list(d.problems)
+    if f.get('size', len(b)) > P['max_size']:
+        out.append(f"CGFX {f['size']} bytes > {P['max_size']}")
+    if f['models'] != P['models']:
+        out.append(f"models {f['models']} (proven: {P['models']})")
+    tex = f['textures']
+    if len(tex) > P['max_textures']:
+        out.append(f'{len(tex)} textures (proven: at most {P["max_textures"]})')
+    for name, w, h, fmt, size, data in tex:
+        if fmt not in P['tex_formats']:
+            out.append(f'texture {name}: {fmt} (proven: {sorted(P["tex_formats"])})')
+        if data % P['tex_align']:
+            out.append(f'texture {name}: data at {data:#x}, not a multiple of {P["tex_align"]}')
+        if max(w, h) > P['max_tex_side']:
+            out.append(f'texture {name}: {w}x{h} (proven: at most {P["max_tex_side"]} a side)')
+    total = sum(t[4] for t in tex)
+    if total > P['max_tex_bytes']:
+        out.append(f'{total} bytes of textures (proven: at most {P["max_tex_bytes"]})')
+    mats = f['materials']
+    if len(mats) > P['max_materials']:
+        out.append(f'{len(mats)} materials (proven: at most {P["max_materials"]})')
+    for m in mats:
+        if m['mappers'] > P['max_mappers']:
+            out.append(f"material {m['name']}: {m['mappers']} textures")
+        if m['shader'] != P['shader']:
+            out.append(f"material {m['name']}: shader {m['shader']!r}")
+        if m['lighting'] != P['lighting_flags']:
+            out.append(f"material {m['name']}: fragment lighting flags {m['lighting']}")
+    if f['meshes'] > P['max_meshes']:
+        out.append(f"{f['meshes']} meshes (proven: at most {P['max_meshes']})")
+    if len(f['lights']) != P['lights'] or any(t[2] != 0 for t in f['lights']):
+        out.append(f"lights {f['lights']} (proven: one directional)")
+    parents = {n: p for n, p, _ in f['bones']}
+    for n, p in P['bone_chain']:
+        if n not in parents or parents[n] != p:
+            out.append(f'bone {n!r}: parent {parents.get(n, "missing")!r} (proven: {p!r})')
+    for n, p, bb in f['bones']:
+        if bb not in ('Off', 'YAxial') or (bb == 'YAxial') != (n == 'name'):
+            out.append(f'bone {n!r}: billboard {bb}')
+    if f['anims'] != P['anims']:
+        out.append(f"animations {f['anims']} (proven: {P['anims']})")
+    return out
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(args) != 1:
         sys.exit(__doc__)
-    d = Dump(load(args[0]), '--full' in sys.argv)
+    b = load(args[0])
+    if '--proven' in sys.argv:
+        dev = proven(b)
+        print('proven structure' if not dev else 'NOT the proven structure:\n  ' + '\n  '.join(dev))
+        sys.exit(1 if dev else 0)
+    d = Dump(b, '--full' in sys.argv)
     d.run()
     print('\n'.join(d.out))
     print(f'{len(d.problems)} problem(s)' + (': ' + '; '.join(d.problems) if d.problems else ''))
