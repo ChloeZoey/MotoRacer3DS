@@ -173,6 +173,7 @@ s_throttle() {   # s_throttle A|ZR: the same 1-lap warp race as s_race, throttle
     hangcheck "$tag"
     # keyboard UP (s_race): race end at about step 330-380
     $CK finish R8 "$(L "$tag")" 450
+    $CK speed R8 "$(L "$tag")" 80
     $CK log R8 "$(L "$tag")" --want "fake HID \+$b" "${COMMON_FORBID[@]}"
 }
 
@@ -224,9 +225,13 @@ s_link_uds() {   # two emulators in a private room (scripts/3ds/link_test.sh of 
     if [ ! -f "$HERE/scripts/3ds/link_test.sh" ]; then
         $CK note L5 NT "no scripts/3ds/link_test.sh on this branch (two-emulator UDS test is manual)"; return
     fi
-    [ "${QA_CHECK_ONLY:-}" = 1 ] || bash "$HERE/scripts/3ds/link_test.sh" "$X" "$OUT/link_uds" 230 > "$OUT/link_uds.txt" 2>&1
+    [ "${QA_CHECK_ONLY:-}" = 1 ] || HOST_ENV="MOTORACER_REPLAY_LOG=1" JOIN_ENV="MOTORACER_REPLAY_LOG=1" SHOTS="170 190 210 225" \
+        bash "$HERE/scripts/3ds/link_test.sh" "$X" "$OUT/link_uds" 240 > "$OUT/link_uds.txt" 2>&1
+    sha256sum "$X" | cut -c1-12 > "$OUT/link_uds.build"
     $CK log L5 "$OUT/link_uds.host.log" --want 'DirectPlay: Open \(create' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
     $CK log L5 "$OUT/link_uds.join.log" --want 'DirectPlay: Open \(join\) -> ok' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
+    $CK speed R8 "$OUT/link_uds.host.log" 80    # ZR held in the Play Link race (host)
+    $CK speed R8 "$OUT/link_uds.join.log" 80    # (client)
 }
 
 s_uds_mock() {   # desktop loopback of link_uds.cpp + session.cpp on a mock UDS layer (no emulator)

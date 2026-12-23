@@ -13,6 +13,7 @@ QA_RESULTS=<file>, appends a JSON record {id, status, detail, evidence} for the 
   check.py mapfit <id> <bot.png>...                                     track map clear of the HUD boxes
   check.py fps <id> <log> <min median fps>                              race-window fps per track (Azahar)
   check.py navskip <id> <log> <page> [items that must be hidden]       D-pad skips hidden menu rows
+  check.py speed <id> <log> <min>                                       median bike speed per step (RP lines)
   check.py finish <id> <log> <max steps>                               race end reached within N steps
   check.py audio <id> <log> <max dry>                                   audio channels ran dry / DSP drops
   check.py dispseries <id> <x0,y0,x1,y1> <lo> <hi> <topl.png>...       eye disparity of a box over shots
@@ -25,6 +26,7 @@ QA_RESULTS=<file>, appends a JSON record {id, status, detail, evidence} for the 
   check.py report <results.jsonl> <checklist.md> <out.md>               pass / fail table per checklist line
 """
 import json
+import math
 import os
 import re
 import struct
@@ -532,6 +534,23 @@ def c_finish(cid, path, max_steps):
     return record(cid, ok, f'{os.path.basename(path)}: race end at step {fin} (want <= {max_steps}; '
                            f'{nrace} race steps logged)', [path])
 
+
+def c_speed(cid, path, min_med):
+    """bike speed from the RP lines (MOTORACER_REPLAY_LOG): median distance per fixed step once moving"""
+    import statistics
+    P = {}
+    for line in open(path, errors='replace'):
+        m = re.match(r'RP 0 n (\d+) ms \d+ pos (\S+) (\S+) (\S+)', line)
+        if m:
+            P.setdefault(int(m.group(1)), tuple(map(float, m.groups()[1:])))
+    ks = sorted(P)
+    d = [math.dist(P[a], P[b]) for a, b in zip(ks, ks[1:]) if b == a + 1]
+    d = [x for x in d if x < 5000]          # warps / respawns
+    moving = d[next((i for i, x in enumerate(d) if x > 1), len(d)):]
+    med = statistics.median(moving) if moving else 0
+    return record(cid, med >= float(min_med), f'{os.path.basename(path)}: {len(ks)} steps, median {med:.0f} units / step '
+                  f'once moving over {len(moving)} steps (want >= {min_med}; keyboard / pad single race ~134)', [path])
+
 def main(a):
     cmd = a[0]
     if cmd == 'log': c_log(a[1], a[2], a[3:])
@@ -544,6 +563,7 @@ def main(a):
     elif cmd == 'differ': c_same(a[1], a[2], a[3], a[4] if len(a) > 4 else None, False)
     elif cmd == 'fps': c_fps(a[1], a[2], a[3])
     elif cmd == 'navskip': c_navskip(a[1], a[2], a[3], a[4] if len(a) > 4 else '')
+    elif cmd == 'speed': c_speed(a[1], a[2], a[3])
     elif cmd == 'finish': c_finish(a[1], a[2], a[3])
     elif cmd == 'audio': c_audio(a[1], a[2], a[3])
     elif cmd == 'dispseries': c_dispseries(a[1], a[2], a[3], a[4], a[5:])
