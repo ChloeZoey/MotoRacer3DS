@@ -1210,8 +1210,11 @@ void replay_job(void *arg) { replay_frame(*static_cast<Frame *>(arg)); }
 // bike is farther than the chase distance, the plane moves out to min(the bike's depth, the scene's near
 // depth): conv = race conv * z / 600 (the bike keeps the depth it has in the chase view), but never past
 // the depth nearer than which 3% of the frame's 3D triangle area lies (a low camera's road in front of a
-// far bike stays out of the screen plane). The chase view, the cockpit view (z ~ 0) and a bike behind the
-// camera keep the fixed plane (the scene scan is skipped there). The bike's depth: camera [0x4dc0f8] of
+// far bike stays out of the screen plane). The chase view and the cockpit view (z ~ 0) keep the fixed plane
+// (the scene scan is skipped there). A camera with the bike well behind it (z < -600: the race-end shots
+// of the scenery, e.g. Speed Bay's sail close-up, QA E3) shows no bike to place: the plane goes to the
+// scene's near depth alone, nearer than the chase plane if need be (the fixed plane put that sail, sz
+// ~0.005, on or in front of the screen: 0 px everywhere but the sky). The bike's depth: camera [0x4dc0f8] of
 // the table 0x5161c0 (0x238 bytes; the one the bike draw loop 0x458b80 culls with), position +0x98, view
 // matrix +0x68 (row-major 3x3, column 2 = the view axis); the player's bike 0x581218 + 0x3209 *
 // [0x508834], position +0x30 (both as the last logic step left them). Smoothed in log space (time
@@ -1249,7 +1252,8 @@ float race_conv(const std::vector<Cmd> &cmds) {
         const char *e = getenv("MOTORACER_3D_CONV_FOLLOW");
         return e ? static_cast<float>(atof(e)) : 600.f;
     }();
-    static float cur = 0.f, last_z = 0.f;
+    static float cur = 0.f, last_z = 0.f;   // last_z: the last frame's |bike z| (its side: last_away)
+    static bool last_away = false;
     static uint64_t last_ms = 0;
     if (follow <= 0.f) return base;
     const uint32_t cam = 0x5161c0 + (RD32(0x4dc0f8) & 15) * 0x238u;
@@ -1260,17 +1264,21 @@ float race_conv(const std::vector<Cmd> &cmds) {
                 dz = RDF32(bike + 0x38) - RDF32(cam + 0xa0);
     float z = RDF32(cam + 0x70) * dx + RDF32(cam + 0x7c) * dy + RDF32(cam + 0x88) * dz;
     if (!std::isfinite(z)) z = 0.f;
+    const bool away = z < -follow;   // the bike behind the camera: a view of the scenery
     float target = base * std::clamp(z / follow, 1.f, 40.f);
     float near = 0.f;
     uint64_t near_us = 0;
-    if (target > base) {
+    if (target > base || away) {
         const uint64_t t0 = svcGetSystemTick();
         near = scene_near(cmds);
         near_us = (svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000);
-        target = std::max(base, std::min(target, near));
+        target = away ? std::clamp(near, base * 0.25f, base * 40.f) : std::max(base, std::min(target, near));
     }
     const uint64_t now = SDL_GetTicks();
-    const bool cut = race_reset_conv || cur <= 0.f || last_z <= 0.f || z <= 0.f || z > 1.6f * last_z || z * 1.6f < last_z;
+    // a camera cut: the bike's distance along the view axis jumps (x1.6), or it changes side
+    const float k = away ? -z : z;
+    const bool cut = race_reset_conv || cur <= 0.f || away != last_away || last_z <= 0.f || k <= 0.f || k > 1.6f * last_z ||
+                     k * 1.6f < last_z;
     if (cut) {
         cur = target;
     } else {
@@ -1278,12 +1286,13 @@ float race_conv(const std::vector<Cmd> &cmds) {
         cur = std::exp(std::log(cur) + (std::log(target) - std::log(cur)) * (1.f - std::exp(-dt / 0.25f)));
     }
     race_reset_conv = false;
-    last_z = z;
+    last_z = k;
+    last_away = away;
     last_ms = now;
     static const bool trace = getenv("MOTORACER_3D_CONV_LOG") != nullptr;
     if (trace && race_frames % 10 == 0)
-        log("3ds stereo: race frame %u bike z %.0f, scene near %.4f (%llu us) -> conv %.4f (target %.4f%s)\n", race_frames, z, near,
-            (unsigned long long)near_us, cur, target, cut ? ", cut" : "");
+        log("3ds stereo: race frame %u bike z %.0f%s, scene near %.4f (%llu us) -> conv %.4f (target %.4f%s)\n", race_frames, z,
+            away ? " (behind)" : "", near, (unsigned long long)near_us, cur, target, cut ? ", cut" : "");
     return cur;
 }
 
