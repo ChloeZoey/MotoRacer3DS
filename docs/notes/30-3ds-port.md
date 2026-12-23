@@ -877,6 +877,28 @@ small triangles: done. `runtime/src/n3ds/race_map.{h,cpp}`; hooks in d3d_c3d.cpp
   spread goes to the whole scene instead. Hardware: whether the trackside views now read as deep
   enough, and the smoothing at camera moves. `MOTORACER_3D_CONV_FOLLOW=0` (dev) gives
   the fixed plane back.
+- Cameras with the bike behind them (QA E3, 2026-12-22: Speed Bay's sail close-up under the
+  "Copyright 1997 Delphine" credits, 0 px everywhere but the sky). After the finish the game rolls its
+  credits over shots of the scenery taken from cameras that look away from the player's bike (bike z
+  -4000..-5600 along the view axis; also the replay's "road ahead" views, the bike coming from behind). The
+  race-end sequence picks its shots at random: the sail is one of them, the trophy tunnel and the road
+  ahead others. `race_conv` gave these the fixed chase plane 0.0045 like the cockpit view, and their
+  subject lies just there: the sail at sz ~0.005 or nearer, on or in front of
+  the screen plane, i.e. flat; the road-ahead credits shots had the road at 0-1 px. Now a camera with
+  the bike more than 600 units behind it (z < -600, logged "(behind)") takes the scene's near depth
+  alone as the plane (`scene_near`, 3%), clamped to 0.25..40 x the chase plane (so nearer than 0.0045
+  when the scene is), smoothed like the other views; a change of side (in front / behind) counts as a
+  cut. Chase, cockpit, rear-ish orbit shots (z > -600) and the trackside views are unchanged (the race
+  itself: conv 0.0045 in every logged frame, before and after). Azahar, the QA race (Speed Bay, 1 lap
+  warp, replay; a temporary exact shot 30 / 60 frames into each behind-the-camera stretch; 5x3 block
+  disparity as in check.py): before (one run, 6 shots), road-ahead credits shots road 0-1 px, sides
+  5-7, sky 12-16, trophy shots 0-5 px below the sky; after (three runs, 12 shots), conv 0.0026-0.02
+  (the first credits shot, right after the finish: scene near 0.0032-0.0036 against 0.0045 before),
+  road 4-9 px, sides 9-16, sky 14-19; the credits text and the trophy stay on the plane (0 px). The sail
+  itself was not caught again in these runs' shots (the shots are random); the QA picture of it (no
+  conv log) measured the sail 0-2 px and the sky 13 at conv 0.0045, i.e. sail sz ~0.005, sky ~0.037: with
+  a near depth like the logged first credits shots (0.0029-0.0036) the sail spans ~0-5 px, the sea
+  ~4-6 and the sky ~14. Hardware: whether these shots now read as deep and stay comfortable.
 - Flat pictures in races (CPU uploads in D3D race frames): a constant shift putting them 25% of the
   separation behind the screen (`MOTORACER_3D_FLAT`); D3D sprites at sz 0 stay on the plane.
 - Menus: one depth scheme (2026-12-19, owner on f49304e: "the sudden 3D depth change between the previous

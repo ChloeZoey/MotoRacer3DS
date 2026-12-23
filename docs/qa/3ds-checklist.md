@@ -98,7 +98,7 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 |---|---|---|---|
 | E1 | Race end -> REPLAY prompt | auto:replay | prompt reached (race frames continue past the finish, `speedometer: hidden by the game`) |
 | E2 | Replay matches the race | auto:replay (`MOTORACER_REPLAY_LOG=1`, `MOTORACER_WARP_REPLAY=1`) | `RP 0` and `RP 1` lines identical for every step up to the finish |
-| E3 | Replay camera stereo not flat | auto:replay_stereo + manual | replay frames: eyes differ, scenery disparity > bike disparity |
+| E3 | Replay camera stereo not flat | auto:replay_stereo + manual | replay frames: eyes differ, scenery disparity > bike disparity; race-end credits shots (bike behind the camera, e.g. Speed Bay's sail; `MOTORACER_3D_CONV_LOG=1` logs "(behind)", conv = scene near): only the nearest object on the screen plane, the rest behind it |
 | E4 | Record / initials: keyboard opens after the delay | auto:replay (`MOTORACER_SWKBD_TEXT=ab1`) | initials AB1 entered (`system keyboard` log), TOP 5 page |
 | E5 | GAME OVER / continue (championship / time out) | auto:timeout | GAME OVER page reached, continue / leave works, no FATAL |
 
