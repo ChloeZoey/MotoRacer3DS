@@ -536,6 +536,7 @@ extern "C" void game_hook_main_menu_init(void) {
     static const char *unlock = getenv("MOTORACER_UNLOCK");
     if (unlock) {
         if (!strcmp(unlock, "tracks")) {
+            if (!RD32(ISLAND_CHEAT)) log("dev: MOTORACER_UNLOCK=tracks -> ISLAND cheat flag on (every track in single races)\n");
             WR32(ISLAND_CHEAT, 1);
             return;
         }

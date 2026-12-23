@@ -230,8 +230,13 @@ s_link_uds() {   # two emulators in a private room (scripts/3ds/link_test.sh of 
     sha256sum "$X" | cut -c1-12 > "$OUT/link_uds.build"
     $CK log L5 "$OUT/link_uds.host.log" --want 'DirectPlay: Open \(create' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
     $CK log L5 "$OUT/link_uds.join.log" --want 'DirectPlay: Open \(join\) -> ok' --want 'first Blt present \(race\)' "${COMMON_FORBID[@]}"
-    $CK speed R8 "$OUT/link_uds.host.log" 80    # ZR held in the Play Link race (host)
-    $CK speed R8 "$OUT/link_uds.join.log" 80    # (client)
+    # ZR held in the Play Link race, no warp and no steering (the bikes graze the walls): 87 / 99 units per
+    # step on 2026-12-22 (81-150 km/h); a race without throttle creeps at 2-3 (QA R8 of that day: the
+    # script let ZR go as it ended)
+    $CK speed R8 "$OUT/link_uds.host.log" 40    # host
+    $CK speed R8 "$OUT/link_uds.join.log" 40    # client
+    $CK log R8 "$OUT/link_uds.host.log" --want 'fake HID \+ZR' --want 'buttons held to the end'
+    $CK log R8 "$OUT/link_uds.join.log" --want 'fake HID \+ZR' --want 'buttons held to the end'
 }
 
 s_uds_mock() {   # desktop loopback of link_uds.cpp + session.cpp on a mock UDS layer (no emulator)
@@ -274,15 +279,19 @@ track_keys() {   # track_keys <n>: from Speed Bay, n x next track (RIGHT, the ar
     for ((i = 0; i < n; i++)); do k="$k $key 4000"; done
     echo "$k 1500 ENTER"
 }
-s_track() {   # s_track <n>: n RIGHT presses from Speed Bay (0 Speed Bay, 1 Sea of Sand, 2 Fun Fair, 3 Dirt Arena,
-    # 4 Red City, 5 Great Wall, 6 West Way, 7 Lost Ruins, 8 Rock Forest, 9 Snow Ride); Speed Bay also: Y rear view, pause open / close
+s_track() {   # s_track <n>: n RIGHT presses from Speed Bay, all ten tracks open (MOTORACER_UNLOCK=tracks): the list
+    # order, 0 Speed Bay ile01, 1 Snow Ride ile05, 2 Rock Forest ile03, 3 Lost Ruins ile04, 4 West Way ile02, 5 Great
+    # Wall ile06, 6 Red City ile08, 7 Dirt Arena ile09, 8 Fun Fair ile10, 9 Sea of Sand ile11 (2026-12-22: 4 -> ile02;
+    # the run is labelled by the track it loaded); Speed Bay also: Y rear view, pause open / close
     local n=$1 tag=track_$1 pad=() shots="1 30 60 300 600 900" until=shot_1000900_bot.raw
     if [ "$n" = 0 ]; then   # (L<n> = n LEFT presses)
         pad=("MOTORACER_FAKE_HID=60000 +Y 2000 -Y 3000 START 5000 START 4000 SELECT 2000 SELECT 2000 SELECT 2000 SELECT" \
              "MOTORACER_3DS_SHOT=86000 88500 $(seq -s' ' 91000 500 100000) 112000")
         until=shot_112000_bot.raw
     fi
-    QA_UNTIL_FILE=$until run "$tag" 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 \
+    # MOTORACER_UNLOCK=tracks: the game's ISLAND cheat flag (not saved), so that the picker offers all ten;
+    # without it a fresh save offers six (the championship opens the others: docs/notes/30-all-tracks.md)
+    QA_UNTIL_FILE=$until run "$tag" 220 MOTORACER_INPUT_LOG=1 MOTORACER_GPU_STATS=1 MOTORACER_UNLOCK=tracks \
         "MOTORACER_AUTOKEYS=$TO_TRACKS $(track_keys "$n") $START_BIKE 3000 +UP" \
         "MOTORACER_3DS_SHOT_RACE=$shots" "${pad[@]}"
     hangcheck "$tag"

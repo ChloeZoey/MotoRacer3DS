@@ -65,7 +65,7 @@ replay and CIA checks, report, contact sheet).
 | S1 | Practice mode setup reachable and operable by pad | auto:practice | practice page items selectable (cursor moves, values change), race starts |
 | S2 | Bike select: transmission switch (auto / manual) | auto:bike | the transmission value changes on the bike page (shot differs / log) |
 | S3 | Bike select: rider depth in stereo | auto:stereo_menus | rider in front of the picture |
-| S4 | Track select: RIGHT / LEFT step through all 10 tracks | auto:tracks | each scripted track loads its `data\ileNN` folder |
+| S4 | Track select: RIGHT / LEFT step through the tracks the save has opened; all 10 with `MOTORACER_UNLOCK=tracks` | auto:tracks (with the unlock) + manual | with the unlock each scripted track loads its `data\ileNN` folder. **Expected without it** (original design, not a port bug): a save that has not raced the championship offers 6 — Speed Bay, Snow Ride, West Way, Dirt Arena, Fun Fair, Sea of Sand; Rock Forest, Lost Ruins, Great Wall and Red City open one by one as the championship reaches them (a race finished in the first three opens its track, saved in LIST.BPT), or all at once with the game's cheat code ISLAND. Log: `tracks: 6 of 10 open in single races; not yet opened by the championship: …` (docs/notes/30-all-tracks.md) |
 
 ## Races (each track)
 Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `ile01` (seaside), 1 Snow Ride
@@ -81,7 +81,7 @@ Track list order on the select-race page (RIGHT from Speed Bay): 0 Speed Bay `il
 | R5 | LOD of other bikers looks right | manual (+ auto:race shots) | no bikes popping / wrong model at distance |
 | R6 | Rear view on Y | auto:race (`+Y` ... `-Y`) | `controller: rear view on` / `off` logged; shot while held differs from before |
 | R7 | Pause menu whole on the top screen, never on the bottom while it opens / closes | auto:pause | bottom-screen shots during open / closing contain no pause glyphs (HUD trace: no 8x9 glyph groups on bottom) |
-| R8 | Throttle on the pad: A and ZR held make the bike race (1-lap warp race ends as with the keyboard) | auto:throttle_A, throttle_ZR | race end within 450 fixed steps (keyboard: ~330-380) |
+| R8 | Throttle on the pad: A and ZR held make the bike race (1-lap warp race ends as with the keyboard); also in a Play Link race | auto:throttle_A, throttle_ZR, link_uds | race end within 450 fixed steps (keyboard: ~330-380); Play Link (ZR held on both, no warp, no steering): median ≥ 40 units / step (87 / 99 on 2026-12-22, 81-150 km/h; 2-3 means no throttle). A `MOTORACER_FAKE_HID` script that ends in `+ZR` holds ZR to the end (`buttons held to the end`); before 2026-12-22 it let go at once, which was the whole R8 Play Link failure |
 
 ## Bottom-screen HUD
 | ID | Check | How | Expected |
