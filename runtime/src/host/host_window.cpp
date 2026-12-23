@@ -566,6 +566,7 @@ void controller_event(const SDL_Event &e) {
     if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        if (down && !game::speedometer_button() && game::menu_select_button()) return;   // 3DS: bottom-screen style
         if (!down || game::speedometer_button()) nav(VK_F7_, down, true);
         return;
     }

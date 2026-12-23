@@ -104,6 +104,12 @@ void load(const std::string &game_dir) {
     if (auto v = get("recomp", "alltracks")) s.all_tracks = truthy(*v);
     if (auto v = get("recomp", "pitchsmoothing")) s.pitch_smoothing = truthy(*v);
     if (auto v = get("recomp", "controllermenus")) s.controller_menus = truthy(*v);
+    if (auto v = get("recomp", "menustyle")) {
+        if (!strcasecmp(v->c_str(), "buttons")) s.menu_style = 0;
+        else if (!strcasecmp(v->c_str(), "mirror")) s.menu_style = 1;
+        else if (!strcasecmp(v->c_str(), "panel")) s.menu_style = 2;
+    }
+    if (const char *e = getenv("MOTORACER_MENU_STYLE")) s.menu_style = std::clamp(atoi(e), 0, 2);   // dev
     if (auto v = get("recomp", "triggermode")) {
         if (!strcasecmp(v->c_str(), "axis")) s.trigger_mode = TriggerMode::Axis;
         else if (!strcasecmp(v->c_str(), "buttons")) s.trigger_mode = TriggerMode::Buttons;

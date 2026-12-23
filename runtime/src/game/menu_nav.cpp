@@ -27,6 +27,7 @@
 
 #include "runtime.h"
 #include "game/game_hooks.h"
+#include "game/settings.h"
 #include "platform/platform.h"
 #ifdef MOTORACER_LINK
 #include "net/session.h"
@@ -492,6 +493,193 @@ extern "C" void game_hook_menu_hints(void) {
 #endif
 }
 
+// ---------- every page with the pad: links where the game has none (all platforms) ----------
+// The game's key handler (0x40a0f0, thiscall menu, key) follows the cursor item's nav mask for the arrows;
+// many items were registered for the mouse only: no link at all (0xffffffff), or links that never lead to
+// them (docs/notes/30-3ds-port.md, "Menus: every page by button"). game_hook_menu_key runs at the handler's
+// entry, before it reads the mask: for an arrow, a direction without a usable link gets the nearest item on
+// screen that way (the Play Link pages' rule), and a link is replaced when the nearest item that way cannot
+// be reached at all through the page's links (so an island of mouse-only items gets an entry). Links the
+// game has to reachable items stay: pages that already work keep their exact moves. Escape (B / Start) on a
+// page whose Back button has no Escape shortcut gets one for this key. An item's shortcut key still wins
+// (the track / bike arrows' Left / Right). MOTORACER_MENU_FILL=0 (dev) turns this off (the audit's
+// "before"); MOTORACER_MENU_AUDIT=1 (dev) logs, per page, what the pad cannot reach with and without it.
+namespace {
+constexpr uint32_t SPR_BACK_BUTTON = 0x5049c4;
+constexpr int kNamePage = 15, kControlsPage = 12, kOptionsPage = 11, kTitlePage = 14;
+constexpr uint32_t SPR_ACCEPT = 0x504998;
+
+bool fill_on() {
+    static const bool on = !getenv("MOTORACER_MENU_FILL") || atoi(getenv("MOTORACER_MENU_FILL")) != 0;
+    return on;
+}
+
+// A usable item on the page (the hidden Options rows' placeholders sit at 2000, 2000; animations slide boxes
+// in from outside)
+bool on_page(const Item &it) { return it.usable && it.x1 > 0 && it.y1 > 0 && it.x0 < 640 && it.y0 < 480; }
+
+int read_page(uint32_t menu, Item *items) {
+    int n = static_cast<int>(RD32(menu + COUNT));
+    if (n <= 0) return 0;
+    if (n > 32) n = 32;
+    for (int i = 0; i < n; i++) {
+        items[i] = read_item(menu, i);
+        items[i].usable = on_page(items[i]);
+    }
+    return n;
+}
+
+int link_of(const Item *items, int n, int i, int dir) {
+    const int v = nav_of(items[i], dir);
+    return v >= 0 && v < n && v != i && items[v].usable ? v : -1;
+}
+
+// Items reached from `from` through the links (with `filled`: the game's usable links, else the nearest)
+void reach(const Item *items, int n, int from, bool filled, bool *seen) {
+    for (int i = 0; i < n; i++) seen[i] = false;
+    if (from < 0 || from >= n || !items[from].usable) return;
+    int stack[32], top = 0;
+    stack[top++] = from;
+    seen[from] = true;
+    while (top) {
+        const int i = stack[--top];
+        for (int d = 0; d < 4; d++) {
+            int v = link_of(items, n, i, d);
+            if (v < 0 && filled) {
+                const uint32_t near = nearest(items, n, i, d);
+                v = near == NONE ? -1 : static_cast<int>(near);
+            }
+            if (v >= 0 && !seen[v]) seen[v] = true, stack[top++] = v;
+        }
+    }
+}
+
+// The link the pad follows from item i in direction dir (-1: stay), given what the links reach from i
+int filled_link(const Item *items, int n, int i, int dir, const bool *reached) {
+    const int game = link_of(items, n, i, dir);
+    const uint32_t nb = nearest(items, n, i, dir);
+    const int near = nb == NONE ? -1 : static_cast<int>(nb);
+    if (game < 0) return near;
+    if (near >= 0 && near != game && !reached[near]) return near;
+    return game;
+}
+
+// operable without the cursor: a shortcut the pad sends in the menus (Enter = A, Escape = B / Start, the
+// arrows), or a page button (menu_button: X / L / R)
+bool pad_shortcut(uint32_t key) {
+    return key == VK_RETURN || key == VK_ESCAPE || key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN;
+}
+}  // namespace
+
+extern "C" void game_hook_menu_key(void) {
+    if (!fill_on()) return;
+    const uint32_t menu = R.ecx, key = RD32(R.esp + 4);
+    if (menu != RD32(MENU)) return;   // (in mouse mode the key switches to the keyboard, from the hovered item)
+    const int page = game::menu_page();
+    // the name page: its own letter grid; Play Link: every item has its nearest links already
+    // (game_hook_link_menu_nav), and the empty rows of the games list must stay out of reach; the controls
+    // page: its rows only pick the row to rebind, which the 3DS does not do (read-only, Back alone)
+    if (page == kNamePage || page == kSessionPage || page == kLobbyPage || page == kControlsPage) return;
+    Item items[32];
+    const int n = read_page(menu, items);
+    if (n <= 0) return;
+    for (int i = 0; i < n; i++)
+        if (items[i].shortcut == key && items[i].usable) return;   // the game activates that item
+    if (key == VK_ESCAPE || key == VK_RETURN) {
+        // a page whose one button has no key (the TOP 5 records page's Back): A and B both click it (the game
+        // needs an arrow first to put the cursor on it)
+        int only = -1, count = 0;
+        for (int i = 0; i < n; i++)
+            if (items[i].usable) only = i, count++;
+        const uint32_t sc = count == 1 ? items[only].shortcut : 0;
+        if (count == 1 && page != kTitlePage && (sc == 0xffffffffu || sc == VK_ESCAPE || sc == VK_RETURN) &&
+            !(key == VK_RETURN && static_cast<int32_t>(RD32(menu + CURSOR)) == only)) {
+            WR32(item_base(menu, only) + 0x54, key);   // for this key press; the next sets its own
+            static int logged = -1;
+            if (logged != page) logged = page, log("menu: page %d: A / B click its only button\n", page);
+            return;
+        }
+        if (key == VK_RETURN) return;
+    }
+    if (key == VK_ESCAPE) {
+        // Back, or Options' Accept (its only way out; not while it shows the Recomp settings, whose Back is
+        // the same sprite and which close on Escape themselves)
+        int back = find_sprite(items, n, SPR_BACK_BUTTON);
+        if (back < 0 && page == kOptionsPage && !game::recomp_page_open()) back = find_sprite(items, n, SPR_ACCEPT);
+        if (back >= 0 && items[back].shortcut == 0xffffffffu) {
+            WR32(item_base(menu, back) + 0x54, VK_ESCAPE);
+            static int logged = -1;
+            if (logged != page) logged = page, log("menu: page %d: B / Escape clicks its %s button\n", page, page == kOptionsPage ? "Accept" : "Back");
+        }
+        return;
+    }
+    if (key < VK_LEFT || key > VK_DOWN) return;
+    const int cursor = static_cast<int32_t>(RD32(menu + CURSOR));
+    if (cursor < 0 || cursor >= n || !items[cursor].usable) return;   // (the game puts it on item 0)
+    const int dir = key == VK_UP ? 0 : key == VK_DOWN ? 1 : key == VK_RIGHT ? 2 : 3;
+    bool reached[32];
+    reach(items, n, cursor, true, reached);
+    const int want = filled_link(items, n, cursor, dir, reached);
+    if (want == nav_of(items[cursor], dir)) return;
+    const uint32_t shift = 24 - 8 * dir;
+    const uint32_t nav = (items[cursor].nav & ~(0xffu << shift)) | (static_cast<uint32_t>(want < 0 ? NONE : want) << shift);
+    WR32(item_base(menu, cursor) + 0x84, nav);
+    static const bool dbg = getenv("MOTORACER_MENU_DUMP") != nullptr;
+    if (dbg) log("menu: page %d item %d %c -> %d (the game's link %d)\n", page, cursor, "UDRL"[dir], want, nav_of(items[cursor], dir));
+}
+
+namespace {
+// MOTORACER_MENU_AUDIT=1: per page, the items the pad cannot reach (no link leads there and no pad key is
+// their shortcut), with the game's links alone and with the fill above; logged when it changes.
+void menu_audit(uint32_t menu) {
+    static const bool on = getenv("MOTORACER_MENU_AUDIT") != nullptr;
+    if (!on) return;
+    const int page = game::menu_page();
+    Item items[32];
+    const int n = read_page(menu, items);
+    if (n <= 0 || page == kNamePage || page == kSessionPage || page == kLobbyPage) return;   // (see game_hook_menu_key)
+    for (int i = 0; i < n; i++)   // a page sliding in: wait until it rests
+        if (items[i].type == 2 && (items[i].x0 < 0 || items[i].y0 < 0 || items[i].x1 > 640 || items[i].y1 > 480)) return;
+    int start = static_cast<int32_t>(RD32(menu + CURSOR));
+    if (start < 0 || start >= n || !items[start].usable) start = 0;   // the first arrow puts the cursor on item 0
+    bool game_reach[32], fill_reach[32];
+    reach(items, n, start, false, game_reach);
+    // with the fill: what the cursor reaches when every step re-plans as game_hook_menu_key does
+    for (int i = 0; i < n; i++) fill_reach[i] = false;
+    if (items[start].usable) {
+        int stack[32], top = 0;
+        stack[top++] = start;
+        fill_reach[start] = true;
+        while (top) {
+            const int i = stack[--top];
+            bool r[32];
+            reach(items, n, i, true, r);
+            for (int d = 0; d < 4; d++) {
+                const int v = filled_link(items, n, i, d, r);
+                if (v >= 0 && !fill_reach[v]) fill_reach[v] = true, stack[top++] = v;
+            }
+        }
+    }
+    std::string a, b;
+    char buf[96];
+    for (int i = 0; i < n; i++) {
+        const Item &it = items[i];
+        if (!it.usable || pad_shortcut(it.shortcut)) continue;
+        snprintf(buf, sizeof buf, " %d[%d,%d-%d,%d key %02x]", i, it.x0, it.y0, it.x1, it.y1, it.shortcut & 0xff);
+        if (!game_reach[i]) a += buf;
+        if (!fill_reach[i]) b += buf;
+    }
+    static std::string last[64];
+    snprintf(buf, sizeof buf, "%d items, from %d", n, start);
+    const std::string line = std::string(buf) + ": the game's links leave" + (a.empty() ? " none" : a) + "; with the fill" +
+                             (b.empty() ? " none" : b);
+    std::string &prev = last[(page & 63)];
+    if (line == prev) return;
+    prev = line;
+    log("menu audit: page %d, %s\n", page, line.c_str());
+}
+}  // namespace
+
 namespace game {
 // X / L / R in the menus (host_window.cpp): page buttons. True when the page used it.
 bool menu_button(char b) {
@@ -521,6 +709,84 @@ bool menu_button(char b) {
     return true;
 }
 
+int menu_boxes(MenuBox *out, int max, int *cursor) {
+    *cursor = -1;
+    const uint32_t menu = RD32(MENU);
+    if (!menu) return 0;
+    Item items[32];
+    const int n = read_page(menu, items);
+    const int page = menu_page();
+    const int cur = static_cast<int32_t>(RD32(menu + CURSOR));
+    const bool keyboard = !RD32(menu + MOUSE_MODE);
+    const int sessions = static_cast<int32_t>(RD32(SESSIONS));
+    int k = 0;
+    for (int i = 0; i < n && k < max; i++) {
+        const Item &it = items[i];
+        if (!it.usable) continue;
+        if (page == kSessionPage && is_session_row(it) && row_session(it) >= sessions) continue;   // an empty row
+#ifdef __3DS__
+        if (page == kControlsPage && it.shortcut != VK_ESCAPE) continue;   // read-only rows (nothing rebinds)
+#endif
+        if (keyboard && i == cur) *cursor = k;
+        out[k++] = MenuBox{it.x0, it.y0, it.x1, it.y1, it.type != 2};
+    }
+    return k;
+}
+
+int menu_help(MenuHelp *out, int max) {
+    int n = 0;
+    auto add = [&](const char *b, const std::string &a) { if (n < max) out[n++] = MenuHelp{b, a}; };
+    const int page = menu_page();
+    if (initials_entry_active()) {
+        add("UP/DOWN", "CHOOSE A LETTER");
+        add("A/RIGHT", "KEEP IT");
+        add("B/LEFT", "DELETE");
+        add("Y", "KEYBOARD");
+        add("START", "OK");
+        return n;
+    }
+    if (page == kNamePage) {
+        add("D-PAD", "MOVE");
+        add("A", "TYPE THE LETTER");
+        add("B", "DELETE");
+        add("Y", "KEYBOARD");
+        add("START", "OK");
+        return n;
+    }
+    add("D-PAD", "MOVE");
+    add("A", "SELECT");
+    if (page != 3) add("B", "BACK");
+    const uint32_t menu = RD32(MENU);
+    Item items[32];
+    const int k = menu ? read_page(menu, items) : 0;
+    if (page == kSelectRacePage) {
+        const Page6 p = page6(items, k);
+        if (p.minus >= 0 && p.plus >= 0) add("L/R", "LAPS");
+        if (p.ta >= 0) add("X", "TIME ATTACK");
+    } else if (page == kBikePage) {
+        if (bike_page_ok(items, k)) add("X", "AUTOMATIC / MANUAL");
+    } else if (page == kSessionPage) {
+        add("X", "REFRESH THE GAMES");
+    } else if (page == kLobbyPage) {
+        add("Y", "TYPE A MESSAGE");
+    }
+    return n;
+}
+
+bool menu_select_button() {
+#ifdef __3DS__
+    if (in_race() || menu_page() < 0) return false;
+    settings::Settings &s = settings::edit();
+    s.menu_style = (s.menu_style + 1) % 3;
+    static const char *const names[] = {"buttons", "mirror", "panel"};
+    settings::save("MenuStyle", names[s.menu_style]);
+    log("menu: Select -> bottom screen style %s\n", names[s.menu_style]);
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool lobby_chat_available() { return menu_page() == kLobbyPage && RD32(0x50dbdc) && chat_pending.empty(); }
 
 void lobby_chat_send(const std::string &text) {
@@ -547,6 +813,7 @@ void menu_tick() {
         for (int i = 0; i < n; i++) items[i] = read_item(menu, i);
         default_cursor(menu, page, items, n);
     }
+    menu_audit(menu);
     static const bool on = getenv("MOTORACER_MENU_DUMP") != nullptr;
     if (!on) return;
     const int n = static_cast<int>(RD32(menu + COUNT));

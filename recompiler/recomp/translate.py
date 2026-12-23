@@ -180,6 +180,10 @@ GAME_HOOKS = {
     0x44F5AF: "game_hook_menu_hints",
     0x449D86: "game_hook_menu_hints",
     0x44B796: "game_hook_link_menu_nav",
+    # The menus' key handler 0x40a0f0 (thiscall menu, key), at its entry: arrows with no usable link from the
+    # cursor item get the nearest item on screen that way, Escape clicks a Back button without the
+    # shortcut (menu_nav.cpp, every page by button)
+    0x40A0F0: "game_hook_menu_key",
     # AI bike speed integration (0x467930, bikes with +8 = 0): eax = old speed + trunc(accel * dt *
     # 0.01) about to be stored; the runtime carries the fraction so it works above ~40 fps.
     0x467A37: "game_hook_ai_speed",

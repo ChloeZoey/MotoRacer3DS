@@ -37,6 +37,8 @@
 //                       when the game's default bindings are untouched, use an Xbox 360 layout
 //                       (RT/LT throttle/brake, LB/RB gears, A stunts) | 0 = leave the options alone
 //   ControllerMenus=1   gamepad navigates the menus (D-pad/stick = arrows, A = Enter, B/Start = Esc)
+//   MenuStyle=mirror    3DS: the bottom screen in the menus: buttons (a list of the page's buttons) |
+//                       mirror (the menu page, tapped like a mouse) | panel (the page's items as large tiles)
 //   TriggerMode=auto    auto: in the game's analog JOYSTICK mode the triggers drive the Y axis
 //                       (analog accelerate/brake), otherwise they are buttons 9/10 | axis | buttons
 #pragma once
@@ -84,6 +86,9 @@ struct Settings {
     bool pitch_smoothing = true;   // the player's bike pitch low-passed for the view (pitch_smooth.cpp; not on the PSP)
     bool all_tracks = true;   // the data disk's two tracks next to the original eight (tracks.cpp)
     TriggerMode trigger_mode = TriggerMode::Auto;
+    // 3DS: what the bottom screen does in the menus (n3ds/menu_screen.h): 0 buttons (a list of the page's
+    // buttons), 1 mirror (the page, tapped like a mouse), 2 panel (the page's items as tiles to tap)
+    int menu_style = 1;
 };
 
 // Loads <game_dir>/motoracer.ini; missing keys keep their defaults.

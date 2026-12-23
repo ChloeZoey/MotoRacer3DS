@@ -39,6 +39,8 @@
 
 #include "runtime.h"
 #include "n3ds/gfx3ds.h"
+#include "n3ds/menu_screen.h"
+#include "host/host_video.h"
 
 namespace n3ds { void audio_report(); void log_memory(const char *when); }
 
@@ -94,7 +96,8 @@ int16_t stick(int v) { return static_cast<int16_t>(std::clamp(v * 32767 / 150, -
 // MOTORACER_FAKE_HID="3000 A 500 +ZR 2000 -ZR CL 400 START": waits (numbers, ms), taps (80 ms),
 // presses (+) and releases (-) of 3DS buttons, replacing the real HID state while the script runs
 // (it then gives the buttons back; a script that ends with buttons held keeps holding them). Names: A B X Y L R ZL ZR START SELECT UP DOWN LEFT RIGHT, and CL
-// / CR / CU / CD for the Circle Pad held fully left / right / up / down.
+// / CR / CU / CD for the Circle Pad held fully left / right / up / down. Touch: T:x,y taps the bottom screen
+// at (x, y) (pixels, 0-319 / 0-239; held 80 ms), +T:x,y touches (or drags to) it, -T lets go.
 struct FakeHid {
     const char *spec = nullptr;
     size_t pos = 0;
@@ -102,6 +105,8 @@ struct FakeHid {
     u32 held = 0, tapped = 0;
     bool active = false, done = false, holding = false;
     int cx = 0, cy = 0, tap_cx = 0, tap_cy = 0;
+    bool touch = false, touch_tap = false;   // touching (held / a tap until tap_until)
+    int tx = 0, ty = 0;
 };
 FakeHid fake;
 
@@ -136,11 +141,12 @@ bool fake_hid_step(u32 *keys, circlePosition *circle) {
     if (fake.tap_cx || fake.tap_cy) {
         if (now >= fake.tap_until) fake.tap_cx = fake.tap_cy = 0;
     }
+    if (fake.touch_tap && now >= fake.tap_until) fake.touch_tap = fake.touch = false;
     while (now >= fake.next) {
         const char *s = fake.spec;
         while (s[fake.pos] == ' ') fake.pos++;
         if (!s[fake.pos]) {
-            if (!fake.tapped && !fake.tap_cx && !fake.tap_cy) {
+            if (!fake.tapped && !fake.tap_cx && !fake.tap_cy && !fake.touch_tap) {
                 // a script that ends with buttons held ("... +ZR") keeps holding them: giving the real
                 // HID back released them at once (QA's Play Link race ran with the throttle let go)
                 if (fake.held || fake.cx || fake.cy) {
@@ -160,6 +166,20 @@ bool fake_hid_step(u32 *keys, circlePosition *circle) {
         fake.pos = end;
         if (isdigit(static_cast<unsigned char>(tok[0]))) { fake.next = now + strtoull(tok.c_str(), nullptr, 10); break; }
         const char op = tok[0] == '+' || tok[0] == '-' ? tok[0] : 0;
+        if (tok.compare(op ? 1 : 0, 1, "T") == 0 && (tok.size() == (op ? 2u : 1u) || tok[op ? 2 : 1] == ':')) {   // touch
+            int x = 0, y = 0;
+            if (op != '-' && sscanf(tok.c_str() + (op ? 3 : 2), "%d,%d", &x, &y) != 2) { rt::log("input: fake HID: bad %s\n", tok.c_str()); continue; }
+            rt::log("input: fake HID %s\n", tok.c_str());
+            if (op == '-') { fake.touch = false; continue; }
+            fake.touch = true, fake.tx = x, fake.ty = y;
+            if (!op) {
+                fake.touch_tap = true;
+                fake.tap_until = now + 80;
+                fake.next = now + 80;
+                break;
+            }
+            continue;
+        }
         u32 m;
         int cx, cy;
         if (!fake_key(op ? tok.substr(1) : tok, &m, &cx, &cy)) { rt::log("input: fake HID: unknown %s\n", tok.c_str()); continue; }
@@ -178,6 +198,79 @@ bool fake_hid_step(u32 *keys, circlePosition *circle) {
     circle->dx = static_cast<s16>(fake.tap_cx ? fake.tap_cx : fake.cx);
     circle->dy = static_cast<s16>(fake.tap_cy ? fake.tap_cy : fake.cy);
     return true;
+}
+
+// The touch screen as the mouse, in bottom-screen pixels (host::window_to_game -> n3ds_menu::touch_to_game
+// maps them to the menu page; races and the BUTTONS style ignore them): a touch moves the pointer there,
+// then presses the left button, a drag moves it, lifting the stylus lets go. The button goes down only two
+// frames after the move: the game clicks the item its per-frame hover test last put the cursor on, so a move
+// and a press in the same frame clicked the item the cursor was on before (a tap on Link opened Solo). A tap
+// shorter than that is pressed and let go late. A touch on a text field (the Play Link lobby's Messages panel)
+// opens the keyboard instead (as Y there).
+void touch_events(bool touching, int x, int y, uint64_t ns) {
+    static bool was = false, field = false, down_sent = false, up_due = false;
+    static int lx = -1, ly = -1;
+    static uint64_t move_frame = 0, move_ms = 0;
+    static const bool log_input = getenv("MOTORACER_INPUT_LOG") != nullptr;
+    const uint64_t frame = host::frame_count(), ms = ns / 1000000;
+    auto motion = [&](int px, int py) {
+        SDL_Event e{};
+        e.motion.type = SDL_EVENT_MOUSE_MOTION;
+        e.motion.timestamp = ns;
+        e.motion.windowID = 1;
+        e.motion.x = static_cast<float>(px), e.motion.y = static_cast<float>(py);
+        push(e);
+    };
+    auto button = [&](bool down, int px, int py) {
+        SDL_Event e{};
+        e.button.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.timestamp = ns;
+        e.button.windowID = 1;
+        e.button.button = SDL_BUTTON_LEFT;
+        e.button.down = down;
+        e.button.clicks = 1;
+        e.button.x = static_cast<float>(px), e.button.y = static_cast<float>(py);
+        push(e);
+        if (log_input) rt::log("input: touch -> mouse button %s at %d,%d\n", down ? "down" : "up", px, py);
+    };
+    const bool settled = frame >= move_frame + 2 && ms >= move_ms + 40;   // the hover test has run since the move
+    if (touching && !was) {
+        field = n3ds_menu::touch_text_field(static_cast<float>(x), static_cast<float>(y));
+        if (log_input) rt::log("input: touch %d,%d%s\n", x, y, field ? " (text field: keyboard)" : "");
+        if (field) {   // as Y on that page (host_window.cpp: the chat keyboard)
+            SDL_Event e{};
+            e.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+            e.gbutton.timestamp = ns;
+            e.gbutton.which = kPadId;
+            e.gbutton.button = SDL_GAMEPAD_BUTTON_NORTH;
+            e.gbutton.down = true;
+            push(e);
+            e.gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+            e.gbutton.down = false;
+            push(e);
+        } else {
+            if (up_due) button(false, lx, ly);   // (the last tap's late release)
+            motion(x, y);
+            move_frame = frame, move_ms = ms;
+        }
+        down_sent = up_due = false;
+        lx = x, ly = y;
+    } else if (touching) {
+        if (!field && !down_sent && settled) button(true, lx, ly), down_sent = true;
+        if (!field && (x != lx || y != ly)) motion(x, y);
+        lx = x, ly = y;
+    } else if (was) {
+        if (log_input) rt::log("input: touch released at %d,%d\n", lx, ly);
+        if (!field) {
+            if (down_sent) button(false, lx, ly);
+            else up_due = true;   // a short tap: pressed once the hover has run, let go after
+        }
+        field = false;
+    } else if (up_due) {
+        if (!down_sent && settled) button(true, lx, ly), down_sent = true, move_frame = frame, move_ms = ms;
+        else if (down_sent && settled) button(false, lx, ly), up_due = false;
+    }
+    was = touching;
 }
 
 [[noreturn]] void apt_quit() {
@@ -219,7 +312,14 @@ void poll_pad() {
         irrstScanInput();
         irrstCstickRead(&cstick);
     }
-    if (fake_hid_step(&keys, &circle)) cstick = {};
+    touchPosition touch{};
+    if (keys & KEY_TOUCH) hidTouchRead(&touch);
+    if (fake_hid_step(&keys, &circle)) {
+        cstick = {};
+        keys = (keys & ~KEY_TOUCH) | (fake.touch ? KEY_TOUCH : 0);
+        touch.px = static_cast<u16>(fake.tx), touch.py = static_cast<u16>(fake.ty);
+    }
+    touch_events((keys & KEY_TOUCH) != 0, touch.px, touch.py, ns);
     keys_now = keys;
     axes_now[SDL_GAMEPAD_AXIS_LEFTX] = stick(circle.dx);
     axes_now[SDL_GAMEPAD_AXIS_LEFTY] = stick(-circle.dy);

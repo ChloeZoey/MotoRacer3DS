@@ -22,6 +22,16 @@ bool lobby_chat_available();    // menu_nav.cpp: the Play Link lobby (page 8) ca
 void lobby_chat_send(const std::string &text);   // ... typed in for the player (printable ASCII)
 void menu_tick();               // menu_nav.cpp: once per frame (MOTORACER_MENU_DUMP, dev)
 bool menu_button(char b);       // menu_nav.cpp: X / L / R in the menus (page buttons: refresh, laps, toggles); true = used
+// menu_nav.cpp, for the 3DS bottom screen / touch (n3ds/menu_screen.cpp): the page's clickable items on the
+// page (640x480 pixels, at most `max`), the D-pad cursor among them (-1: none, or the mouse is in charge)
+struct MenuBox { int x0, y0, x1, y1; bool text; };   // text: a text item (an option's value), else a button
+int menu_boxes(MenuBox *out, int max, int *cursor);
+// the buttons that do something on the current page: {button, what it does}
+struct MenuHelp { const char *button; std::string action; };
+int menu_help(MenuHelp *out, int max);
+bool menu_select_button();      // Select outside races (3DS: the next bottom-screen style); true = used
+bool in_race();                 // a race (or its pause menu / replay) is on screen
+bool recomp_page_open();        // recomp_menu.cpp: the Options page shows the Recomp settings
 int preferred_frame_width();    // width of the remembered SCREEN MODE (0 if none yet)
 bool mode_169_live();           // the live 16/9 flag 0x4dc0d4 (0 in the 640x480 menus)
 }

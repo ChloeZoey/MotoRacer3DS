@@ -24,6 +24,7 @@
 #include "host/host_video.h"
 #include "runtime.h"
 #include "gfx3ds.h"
+#include "menu_screen.h"
 #include "race_map.h"
 
 namespace dx::gpu {
@@ -466,6 +467,7 @@ struct Frame {
     uint32_t ticket = 0;
     std::vector<VramUpload> uploads;   // textures to copy into VRAM before the draws
     n3ds_map::Snap map;       // race: the track map behind the bottom-screen HUD (race_map.cpp)
+    n3ds_menu::Snap menu;     // menus: the bottom screen / touch, the focus box (menu_screen.cpp)
 };
 Frame frames[2];       // posted to the render thread, in turn (one queued while the other replays)
 int frame_slot = 0;
@@ -734,18 +736,18 @@ bool last_present_race = false;   // the last presented frame was a race frame
 std::vector<Place> elem_place;
 std::vector<n3ds_map::Rect> hud_rects;   // the HUD groups' boxes as placed on the bottom screen (the track map avoids them)
 
-enum class Pass { Top, Bottom };
+enum class Pass { Top, Bottom, Mirror };   // Mirror: the top's commands again on the bottom screen (menus)
 
 // Replays the recorded commands on screen `scr` (the current draw target).
 void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
     Replay r;
-    const bool top = pass == Pass::Top;
+    const bool top = pass != Pass::Bottom, mirror = pass == Pass::Mirror;
     const float W = scr == g::BOTTOM ? static_cast<float>(g::BOT_W) : static_cast<float>(g::TOP_W);
-    const float scale = f.scale, off_x = f.off_x, off_y = f.off_y;
+    const float scale = mirror ? f.scale * f.menu.mk : f.scale, off_x = mirror ? f.menu.mox : f.off_x, off_y = mirror ? f.menu.moy : f.off_y;
     const uint32_t s_w = f.s_w, s_h = f.s_h;
     const std::vector<Place> &elem_place = f.place;
     int cur_elem = -2;
-    bool fresh = top && (f.clear_first || scr == g::TOP_RIGHT);   // just cleared to black, depth 1
+    bool fresh = top && (f.clear_first || scr == g::TOP_RIGHT || mirror);   // just cleared to black, depth 1
     const int chunk = g::early_chunk();   // early submission: a command list to the GPU every `chunk` draws
     int since = 0;
     for (const Cmd &c : f.cmds) {
@@ -766,6 +768,14 @@ void replay(const Frame &f, g::Screen scr, Pass pass, float eye_px) {
         if (c.kind == Cmd::Upload) {
             if (!top) continue;
             g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
+            if (mirror) {   // (flat, scaled to the bottom screen)
+                const float mk = f.menu.mk;
+                g::draw_quad(off_x, off_y, off_x + s_w * mk, off_y + s_h * mk, ~0u, ~0u, ~0u, ~0u, c.up, 0.f, 1.f, s_w / 512.f,
+                             1.f - s_h / 256.f);
+                r = Replay{};
+                cur_elem = -2;
+                continue;
+            }
             // a CPU-drawn picture: flat, a little behind the screen in stereo
             g::draw_picture(off_x, off_y, static_cast<float>(s_w), static_cast<float>(s_h), c.up, -2.f * eye_px * f.flat / W, scale,
                             f.cards, f.ncards, -2.f * eye_px * f.card / W);
@@ -1349,7 +1359,18 @@ void dump_verts() {
 // The bottom screen of a presented frame: race: the HUD's background (it covers the screen and writes the
 // far depth, so no memory fill is needed first unless MOTORACER_3DS_BOTTOM_FILL=1) and the HUD elements;
 // otherwise black, drawn only when the screen does not show black already.
+void mirror_pass(void *arg) { replay(*static_cast<const Frame *>(arg), g::BOTTOM, Pass::Mirror, 0.f); }
+
 void bottom_screen(const Frame &f) {
+    if (!f.race && n3ds_menu::wants_bottom(f.menu)) {   // menus: the page mirrored / its tiles / its buttons
+        g::draw_on(g::BOTTOM, true, 0x000000FF);
+        C3D_Tex *picture = nullptr;   // the frame's CPU-drawn picture (the page behind its 3D models)
+        for (const Cmd &c : f.cmds)
+            if (c.kind == Cmd::Upload) { picture = c.up; break; }
+        n3ds_menu::draw_bottom(f.menu, picture, mirror_pass, const_cast<Frame *>(&f));
+        g::note_bottom(false);
+        return;
+    }
     if (!f.race) {
         if (!g::bottom_skip_black()) g::draw_on(g::BOTTOM, true, 0x000000FF);
         g::note_bottom(true);
@@ -1392,11 +1413,13 @@ void replay_frame(Frame &f) {
     g::draw_on(g::TOP_LEFT, f.clear_first, fill, !keep_colour);
     replay(f, g::TOP_LEFT, Pass::Top, f.stereo ? -0.5f * f.sep : 0.f);
     if (f.present) bars(f, g::TOP_LEFT);
+    if (f.present) n3ds_menu::draw_focus_top(f.menu, f.stereo ? f.sep * f.card / g::TOP_W : 0.f);   // (-2 * eye_px * card / W)
     if (f.stereo) {
         g::kick();
         g::draw_on(g::TOP_RIGHT, true, fill, !keep_colour);
         replay(f, g::TOP_RIGHT, Pass::Top, 0.5f * f.sep);
         bars(f, g::TOP_RIGHT);
+        n3ds_menu::draw_focus_top(f.menu, -f.sep * f.card / g::TOP_W);
     }
     if (f.present) {
         if (!early) bottom_screen(f);
@@ -1605,6 +1628,8 @@ void render(bool present, bool race) {
     f->kx = s_w >= static_cast<uint32_t>(g::TOP_W) ? 1.f + f->sep / g::TOP_W : 1.f;
     if (present && race) n3ds_map::snapshot(f->map, hud_rects.data(), static_cast<int>(hud_rects.size()));   // its dots go into the arena flushed below
     else f->map = n3ds_map::Snap{};
+    if (present) n3ds_menu::snapshot(f->menu, race, scale, off_x, off_y, s_w, s_h);
+    else f->menu = n3ds_menu::Snap{};
     f->ticket = g::issue();
     for (TexData *d : retired_recording) graveyard.push_back({d, f->ticket});
     retired_recording.clear();

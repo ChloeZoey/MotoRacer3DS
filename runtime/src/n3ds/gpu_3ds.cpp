@@ -9,6 +9,7 @@
 #include "host/host_gpu.h"
 #include "runtime.h"
 #include "gfx3ds.h"
+#include "menu_screen.h"
 
 namespace n3ds_gfx {
 
@@ -109,6 +110,9 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
     const int ncards = g::menu_cards(cards, g::MAX_CARDS, &card);
     g::menus_seen = true;
     g::set_stereo(stereo);
+    // the menus' bottom screen / touch and the D-pad's focus box (menu_screen.h)
+    static n3ds_menu::Snap menu;
+    n3ds_menu::snapshot(menu, false, scale, ox, oy, dw, dh);
     for (int eye = 0; eye < (stereo ? 2 : 1); eye++) {
         const g::Screen scr = eye ? g::TOP_RIGHT : g::TOP_LEFT;
         const float px = eye ? 0.5f * sep : -0.5f * sep;   // this eye's offset at infinity: left eye's to the left
@@ -116,9 +120,16 @@ void present16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bool r
         g::set_screen_map(scr, 1.f, 0.f, 0.f, false);
         g::draw_picture(ox, oy, static_cast<float>(dw), static_cast<float>(dh), &frame_tex, -2.f * px * g::stereo_menu_bg() / g::TOP_W,
                         scale, cards, ncards, -2.f * px * card / g::TOP_W);
+        n3ds_menu::draw_focus_top(menu, -2.f * px * card / g::TOP_W);
     }
-    if (!g::bottom_skip_black()) g::draw_on(g::BOTTOM, true, 0x000000FF);   // black, unless it shows black already
-    g::note_bottom(true);
+    if (n3ds_menu::wants_bottom(menu)) {
+        g::draw_on(g::BOTTOM, true, 0x000000FF);
+        n3ds_menu::draw_bottom(menu, &frame_tex, nullptr, nullptr);
+        g::note_bottom(false);
+    } else {
+        if (!g::bottom_skip_black()) g::draw_on(g::BOTTOM, true, 0x000000FF);   // black, unless it shows black already
+        g::note_bottom(true);
+    }
     // (no arena_flip: this frame's vertices are draw_quad's; the vertex arena holds the Direct3D recording,
     // which may have draws pending for its own hand-over)
     g::frame_end();
@@ -153,7 +164,8 @@ void present_rgb16(const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch, bo
 
 Crop widescreen_vote(bool, uint32_t game_w, uint32_t game_h) { return Crop{0, 0, game_w, game_h}; }
 void set_game_size(uint32_t, uint32_t) {}
-bool window_to_game(float, float, int *, int *) { return false; }
+// touch on the bottom screen (sdl_3ds.cpp sends it as the mouse, in bottom-screen pixels) -> the menu page
+bool window_to_game(float x, float y, int *gx, int *gy) { return n3ds_menu::touch_to_game(x, y, gx, gy); }
 uint32_t render_scale(uint32_t, uint32_t) { return 1; }
 
 }  // namespace host::gpu

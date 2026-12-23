@@ -713,6 +713,8 @@ int preferred_frame_width() {
     return static_cast<int>(std::max(remembered[0].w, remembered[1].w));
 }
 
+bool in_race() { return SDL_GetTicks() - race_hud_ms <= 300; }
+
 bool speedometer_button() {
     if (SDL_GetTicks() - race_hud_ms > 300) return false;
     for (uint32_t i = 0; i < 7; i++)

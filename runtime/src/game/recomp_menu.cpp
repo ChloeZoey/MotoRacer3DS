@@ -146,6 +146,18 @@ std::vector<Row> make_rows() {
              save("AllTracks", settings::get().all_tracks ? "1" : "0");
              game::tracks_apply();
          }},
+#ifdef __3DS__   // the bottom screen in the menus (n3ds/menu_screen.h); Select on any menu page switches it too
+        {"BOTTOM SCREEN",
+         [] {
+             static const char *const v[] = {"BUTTONS   (HELP, NO TOUCH)", "MIRROR   (TAP THE PAGE)", "TOUCH PANEL"};
+             return std::string(v[std::clamp(settings::get().menu_style, 0, 2)]);
+         },
+         [] {
+             edit().menu_style = (settings::get().menu_style + 1) % 3;
+             static const char *const names[] = {"buttons", "mirror", "panel"};
+             save("MenuStyle", names[settings::get().menu_style]);
+         }},
+#endif
     };
 }
 
@@ -177,6 +189,10 @@ void close_page() {
 }
 
 }  // namespace
+
+namespace game {
+bool recomp_page_open() { return page_open; }
+}  // namespace game
 
 extern "C" void game_hook_options_init(void) {
     page_open = false;
