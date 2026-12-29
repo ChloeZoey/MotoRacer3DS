@@ -18,3 +18,14 @@ __pycache__/
 .idea/
 # 3DS port build outputs
 /build/
+# 3DS build products and console files (contain game code/data or personal logs) — never commit
+*.3dsx
+*.cia
+*.smdh
+*.elf
+*.cgfx
+*.bnr
+env.txt
+motoracer.log*
+*.bmp
+/3ds-sd/

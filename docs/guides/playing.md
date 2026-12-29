@@ -1,7 +1,6 @@
 # Playing: features, controls, settings
 
 ## Features
-<p><img src="../../site/img/race2.jpg" width="56%" alt="A bike leaning into a corner past a castle, widescreen"> <img src="../../site/img/menu.jpg" width="42%" alt="The Choose Bike menu"></p>
 
 - Native macOS app (Apple Silicon), Windows program or Linux / Steam Deck program, made from your GOG installer on the first start.
 - The game's Direct3D renderer on the GPU (SDL_GPU: Metal, Vulkan or Direct3D 12) — or its original software renderer (Options › D3D: OFF).

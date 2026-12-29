@@ -20,7 +20,7 @@ One script turns the GOG installer into a folder for the 3DS's SD card. It runs 
   card (450 MB with `N3DS_MUSIC=wav`, see the options).
 
 ## Build
-Get the source (`git clone https://github.com/segovia-no/MotoRacerRecomp.git`, or Code › Download ZIP).
+Get the source (`git clone https://github.com/ChloeZoey/MotoRacer3DS.git`, or Code › Download ZIP).
 In a terminal in the source folder:
 ```sh
 ./setup.sh --3ds ~/Downloads/setup_moto_racer_2.1.0.11.exe

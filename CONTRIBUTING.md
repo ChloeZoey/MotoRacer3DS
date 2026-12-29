@@ -3,9 +3,9 @@
 Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a problem or an idea
-Open an [issue](https://github.com/segovia-no/MotoRacerRecomp/issues/new/choose) and pick **Bug report** or **Feature request**. For bugs: the version, your platform and what happened; screenshots and, for crashes, the log file (`motoracer.log`, see [troubleshooting](docs/guides/troubleshooting.md)) help a lot.
+Open an [issue](https://github.com/ChloeZoey/MotoRacer3DS/issues/new/choose) and pick **Bug report** or **Feature request**. For bugs: the version, your platform and what happened; screenshots and, for crashes, the log file (`motoracer.log`, see [troubleshooting](docs/guides/troubleshooting.md)) help a lot.
 
-Please check the [open issues](https://github.com/segovia-no/MotoRacerRecomp/issues) first, and never attach game files (`game.EXE`, `data/`, the CD tracks) or anything built from them.
+Please check the [open issues](https://github.com/ChloeZoey/MotoRacer3DS/issues) first, and never attach game files (`game.EXE`, `data/`, the CD tracks) or anything built from them.
 
 ## Pull requests
 Pull requests come from your own fork:
