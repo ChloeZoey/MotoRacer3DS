@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platform: Nintendo 3DS](https://img.shields.io/badge/platform-Nintendo%203DS-red)
 
-An unofficial Nintendo 3DS port of **Moto Racer** (Delphine Software, 1997), built on the
+An unofficial, AI-assisted Nintendo 3DS port of **Moto Racer** (Delphine Software, 1997), built on the
 [Moto Racer Recomp](https://github.com/segovia-no/MotoRacerRecomp) static recompilation.
 
 > **No game is included.** This repository holds only the recompiler, the runtime and the build
@@ -101,7 +101,7 @@ files and screenshots.
 - [devkitPro](https://devkitpro.org) (devkitARM, libctru, citro3d).
 - [makerom](https://github.com/3DSGuy/Project_CTR), [bannertool](https://github.com/Steveice10/bannertool)
   and [pycgfx](https://github.com/skyfloogle/pycgfx) for CIA packaging.
-- Parts of this port were written with the help of Claude (Anthropic).
+- [Claude](https://claude.com/claude-code) (Anthropic): this port was written largely by Claude, an AI model, working under the project owner's direction and testing on real hardware. The commits it co-wrote carry a `Co-Authored-By: Claude` line.
 
 ## Legal
 This is an unofficial fan project for preservation and interoperability. It is not affiliated with or
